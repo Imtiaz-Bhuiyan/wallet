@@ -23,11 +23,8 @@ adb shell cmd notification allow_listener app.imtiaz.wallet.v2.debug/app.imtiaz.
 adb shell "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver --es title 'LHV' --es text 'Card payment of EUR 12.50 at Rimi'" || true
 sleep 3
 
-# Pull all captured Compose screenshots from app external files dir
-for f in $(adb shell "find /storage/emulated/0/Android/data -name '*.png' 2>/dev/null" | tr -d '\r'); do
-  echo "Pulling $f"
-  adb pull "$f" emulator-screenshots/ || true
-done
+# Pull all captured screenshots from /sdcard/Download/wallet-screenshots
+adb pull /sdcard/Download/wallet-screenshots/. emulator-screenshots/ || true
 ls -la emulator-screenshots/
 
 exit $TEST_STATUS

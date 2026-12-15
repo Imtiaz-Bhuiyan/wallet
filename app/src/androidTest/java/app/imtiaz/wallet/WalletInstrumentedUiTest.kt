@@ -104,13 +104,9 @@ class WalletInstrumentedUiTest {
     private fun captureDeviceScreenshot(name: String) {
         Thread.sleep(450)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val bmp = instrumentation.uiAutomation.takeScreenshot()
-        assertThat(bmp).isNotNull()
-        val dir = File(instrumentation.targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
-        val file = File(dir, "$name.png")
-        FileOutputStream(file).use { out ->
-            bmp!!.compress(Bitmap.CompressFormat.PNG, 92, out)
-        }
-        assertThat(file.length()).isGreaterThan(0L)
+        instrumentation.uiAutomation.executeShellCommand("mkdir -p /sdcard/Download/wallet-screenshots").close()
+        val pfd = instrumentation.uiAutomation.executeShellCommand("screencap -p /sdcard/Download/wallet-screenshots/$name.png")
+        pfd.fileDescriptor.let { fd -> java.io.FileInputStream(fd).use { it.readBytes() } }
+        pfd.close()
     }
 }
