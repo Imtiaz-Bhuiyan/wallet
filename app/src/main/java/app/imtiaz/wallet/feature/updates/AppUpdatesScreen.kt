@@ -79,8 +79,12 @@ fun AppUpdatesScreen(
         // Version Status Hero Card
         item {
             BentoCard(containerColor = colors.card) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("INSTALLED VERSION", style = WalletTextStyles.dotBadge, color = colors.textSecondary)
                         Text("v${BuildConfig.VERSION_NAME}", style = WalletTextStyles.mainBalance, color = colors.textPrimary)
                         Text(
@@ -128,9 +132,12 @@ fun AppUpdatesScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = fg.copy(alpha = 0.8f)
                     )
-                    if (rel.releaseNotes.isNotBlank()) {
+                    val cleanNotes = remember(rel.releaseNotes) {
+                        rel.releaseNotes.substringBefore("### Verification Metadata").trim()
+                    }
+                    if (cleanNotes.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(rel.releaseNotes.take(600), style = MaterialTheme.typography.bodySmall, color = fg)
+                        Text(cleanNotes, style = MaterialTheme.typography.bodySmall, color = fg)
                     }
                     if (uiState.downloading) {
                         Spacer(Modifier.height(10.dp))

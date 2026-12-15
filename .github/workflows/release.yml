@@ -120,10 +120,10 @@ jobs:
           ### Verification Metadata
           - versionCode: ${{ steps.ver.outputs.version_code }}
           - minSdk: 26
-          - standard-SHA-256: $STD_SHA
           - autocapture-SHA-256: $AUTO_SHA
-          - Standard APK: \`$STD_NAME\` ($STD_SIZE bytes)
+          - standard-SHA-256: $STD_SHA
           - AutoCapture APK: \`$AUTO_NAME\` ($AUTO_SIZE bytes)
+          - Standard APK: \`$STD_NAME\` ($STD_SIZE bytes)
           EOF
 
       - name: Cleanup Keystore from Runner
