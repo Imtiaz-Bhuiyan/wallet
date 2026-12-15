@@ -20,13 +20,14 @@ fi
 
 # Verify synthetic bank notification delivery end-to-end
 adb shell cmd notification allow_listener app.imtiaz.wallet.v2.debug/app.imtiaz.wallet.service.WalletNotificationListenerService || true
-adb shell am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION \
-  -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver \
-  --es title "LHV" \
-  --es text "Card payment of EUR 12.50 at Rimi" || true
+adb shell "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver --es title 'LHV' --es text 'Card payment of EUR 12.50 at Rimi'" || true
 sleep 3
 
-adb pull /sdcard/Android/data/app.imtiaz.wallet.v2.debug/files/screenshots/. emulator-screenshots/ || true
+# Pull all captured Compose screenshots from app external files dir
+for f in $(adb shell "find /storage/emulated/0/Android/data -name '*.png' 2>/dev/null" | tr -d '\r'); do
+  echo "Pulling $f"
+  adb pull "$f" emulator-screenshots/ || true
+done
 ls -la emulator-screenshots/
 
 exit $TEST_STATUS

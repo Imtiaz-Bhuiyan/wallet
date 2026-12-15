@@ -60,9 +60,10 @@ class WalletInstrumentedUiTest {
         composeRule.onNodeWithContentDescription("Back").performClick()
         waitForText("Auto Capture")
 
-        // Scroll MoreHub LazyVerticalGrid to bring Appearance into view, then switch to Light Mode
+        // Scroll MoreHub LazyVerticalGrid to the bottom ("Settings") so "Appearance" sits well above the floating nav bar
         composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
-            .performScrollToNode(hasText("Appearance"))
+            .performScrollToNode(hasText("Settings"))
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Appearance").performClick()
         waitForText("THEME MODE")
         composeRule.onNodeWithText("Light").performClick()
