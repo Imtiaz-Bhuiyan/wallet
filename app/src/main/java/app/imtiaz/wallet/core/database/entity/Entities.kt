@@ -15,6 +15,9 @@ import app.imtiaz.wallet.core.model.RecurrenceFrequency
 import app.imtiaz.wallet.core.model.RuleMatchType
 import app.imtiaz.wallet.core.model.TransactionType
 import kotlinx.serialization.Serializable
+import java.util.UUID
+
+fun newSyncUuid(): String = UUID.randomUUID().toString()
 
 class WalletTypeConverters {
     @TypeConverter fun fromTransactionType(v: TransactionType): String = v.name
@@ -48,7 +51,7 @@ class WalletTypeConverters {
 @Serializable
 @Entity(
     tableName = "accounts",
-    indices = [Index(value = ["isArchived", "sortOrder"]), Index(value = ["linkedPackageName"])]
+    indices = [Index(value = ["isArchived", "sortOrder"]), Index(value = ["linkedPackageName"]), Index(value = ["syncUuid"])]
 )
 data class AccountEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -64,13 +67,15 @@ data class AccountEntity(
     val isArchived: Boolean = false,
     val isPinned: Boolean = false,
     val sortOrder: Int = 0,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val syncUuid: String = newSyncUuid(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
 @Entity(
     tableName = "categories",
-    indices = [Index(value = ["type", "isArchived", "sortOrder"]), Index(value = ["name", "type"])]
+    indices = [Index(value = ["type", "isArchived", "sortOrder"]), Index(value = ["name", "type"]), Index(value = ["syncUuid"])]
 )
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -80,7 +85,9 @@ data class CategoryEntity(
     val colorHex: Long = 0xFFBCA7FF,
     val isSystem: Boolean = false,
     val isArchived: Boolean = false,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val syncUuid: String = newSyncUuid(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -97,7 +104,8 @@ data class CategoryEntity(
         Index(value = ["merchant"]),
         Index(value = ["isAutoCaptured"]),
         Index(value = ["recurringRuleId", "timestampEpochMs"]),
-        Index(value = ["externalReference"])
+        Index(value = ["externalReference"]),
+        Index(value = ["syncUuid"])
     ]
 )
 data class TransactionEntity(
@@ -127,7 +135,8 @@ data class TransactionEntity(
     val recurringRuleId: Long? = null,
     val importBatchId: Long? = null,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
-    val updatedAtEpochMs: Long = System.currentTimeMillis()
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    val syncUuid: String = newSyncUuid()
 )
 
 @Serializable
@@ -173,7 +182,9 @@ data class BudgetEntity(
     val alert100: Boolean = true,
     val lastAlertedThreshold: Int = 0,
     val isActive: Boolean = true,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val syncUuid: String = newSyncUuid(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -192,7 +203,9 @@ data class SavingsGoalEntity(
     val colorHex: Long = 0xFF68E5A1,
     val linkedAccountId: Long? = null,
     val isCompleted: Boolean = false,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val syncUuid: String = newSyncUuid(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -243,7 +256,9 @@ data class RecurringRuleEntity(
     val autoPost: Boolean = true,
     val isPaused: Boolean = false,
     val isSubscription: Boolean = false,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val syncUuid: String = newSyncUuid(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -285,7 +300,9 @@ data class CategorisationRuleEntity(
     val minAmountMinor: Long? = null,
     val maxAmountMinor: Long? = null,
     val priority: Int = 100,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val syncUuid: String = newSyncUuid(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -394,7 +411,9 @@ data class DebtEntryEntity(
     val dueEpochDay: Long? = null,
     val note: String = "",
     val isSettled: Boolean = false,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val syncUuid: String = newSyncUuid(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -406,4 +425,19 @@ data class ImportBatchEntity(
     val importedCount: Int,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val isUndone: Boolean = false
+)
+
+/**
+ * Tracks soft-deletions by syncUuid so deletions propagate across synced devices
+ * without resurrecting removed records during merge.
+ */
+@Serializable
+@Entity(
+    tableName = "sync_tombstones",
+    primaryKeys = ["entityType", "syncUuid"]
+)
+data class SyncTombstoneEntity(
+    val entityType: String, // ACCOUNT, CATEGORY, TRANSACTION, BUDGET, GOAL, RECURRING, RULE, DEBT
+    val syncUuid: String,
+    val deletedAtEpochMs: Long = System.currentTimeMillis()
 )

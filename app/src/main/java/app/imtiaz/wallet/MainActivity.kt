@@ -52,6 +52,7 @@ import app.imtiaz.wallet.feature.settings.AppLockScreen
 import app.imtiaz.wallet.feature.settings.AppearanceScreen
 import app.imtiaz.wallet.feature.settings.SecurityPrivacyScreen
 import app.imtiaz.wallet.feature.settings.SettingsScreen
+import app.imtiaz.wallet.feature.sync.CloudSyncScreen
 import app.imtiaz.wallet.feature.transaction.TransactionEditorSheet
 import app.imtiaz.wallet.feature.updates.AppUpdatesScreen
 import app.imtiaz.wallet.widget.WalletWidgetRefresher
@@ -215,6 +216,7 @@ private fun WalletRootApp(
     val exchangeRates by viewModel.exchangeRates.collectAsStateWithLifecycle()
     val activityFilter by viewModel.activityFilter.collectAsStateWithLifecycle()
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
     val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
     val pagedTransactions = viewModel.pagedTransactions.collectAsLazyPagingItems()
 
@@ -383,6 +385,7 @@ private fun WalletRootApp(
                     composable(WalletRoutes.MORE) {
                         MoreHubScreen(
                             pendingCapturesCount = pendingCapturesCount,
+                            cloudSyncEnabled = prefs.cloudSyncEnabled,
                             onNavigate = { navController.navigate(it) }
                         )
                     }
@@ -520,6 +523,21 @@ private fun WalletRootApp(
                         )
                     }
 
+                    composable(WalletRoutes.CLOUD_SYNC) {
+                        CloudSyncScreen(
+                            prefs = prefs,
+                            uiState = cloudSyncState,
+                            onBack = { navController.popBackStack() },
+                            onSavePassphrase = viewModel::saveCloudSyncPassphrase,
+                            onSyncNow = viewModel::triggerCloudSync,
+                            onConsumeConsentIntent = viewModel::consumePendingConsentIntent,
+                            onDriveConsentResult = viewModel::onDriveConsentResult,
+                            onSetSyncMode = viewModel::setCloudSyncMode,
+                            onDisconnect = viewModel::disconnectCloudSync,
+                            onDeleteCloudCopy = viewModel::requestDeleteCloudCopy
+                        )
+                    }
+
                     composable(WalletRoutes.RECEIPT_SCANNER) {
                         ReceiptScannerScreen(
                             prefs = prefs,
@@ -580,6 +598,7 @@ private fun WalletRootApp(
                             onSetFinMonthStart = { scope.launch { viewModel.prefsRepo.setFinancialMonthStart(it) } },
                             onSetSalaryDay = { scope.launch { viewModel.prefsRepo.setSalaryDay(it) } },
                             onSetOnlineRates = { scope.launch { viewModel.prefsRepo.setOnlineExchangeRatesEnabled(it) } },
+                            onOpenCloudSync = { navController.navigate(WalletRoutes.CLOUD_SYNC) },
                             onOpenUpdates = { navController.navigate(WalletRoutes.UPDATES) },
                             onOpenPrivacy = { navController.navigate(WalletRoutes.PRIVACY) }
                         )

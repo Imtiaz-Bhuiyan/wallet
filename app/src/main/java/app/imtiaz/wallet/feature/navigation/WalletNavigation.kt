@@ -48,6 +48,7 @@ object WalletRoutes {
     const val RECEIPT_SCANNER = "receipt_scanner"
     const val IMPORT_EXPORT = "import_export"
     const val BACKUPS = "backups"
+    const val CLOUD_SYNC = "cloud_sync"
     const val APPEARANCE = "appearance"
     const val SETTINGS = "settings"
     const val UPDATES = "updates"

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Checkroom
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Coffee
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.DirectionsBus
@@ -93,6 +94,7 @@ object WalletIcons {
         "appearance" to Icons.Outlined.Palette,
         "security" to Icons.Outlined.Security,
         "backup" to Icons.Outlined.Backup,
+        "cloud" to Icons.Outlined.CloudSync,
         "import" to Icons.Outlined.Download,
         "export" to Icons.Outlined.Upload,
         "update" to Icons.Outlined.SystemUpdate,

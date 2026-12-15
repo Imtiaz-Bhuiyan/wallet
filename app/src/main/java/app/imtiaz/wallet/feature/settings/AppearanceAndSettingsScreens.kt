@@ -202,6 +202,7 @@ fun SettingsScreen(
     onSetFinMonthStart: (Int) -> Unit,
     onSetSalaryDay: (Int) -> Unit,
     onSetOnlineRates: (Boolean) -> Unit,
+    onOpenCloudSync: () -> Unit,
     onOpenUpdates: () -> Unit,
     onOpenPrivacy: () -> Unit,
     modifier: Modifier = Modifier
@@ -325,21 +326,31 @@ fun SettingsScreen(
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 WalletActionButton(
-                    text = "Security & Privacy",
-                    icon = Icons.Outlined.Security,
-                    containerColor = colors.elevated,
+                    text = if (prefs.cloudSyncEnabled) "Cloud Sync (Encrypted Drive Active)" else "Cloud Sync (Optional Google Drive)",
+                    icon = Icons.Outlined.CloudSync,
+                    containerColor = colors.card,
                     contentColor = colors.textPrimary,
-                    onClick = onOpenPrivacy,
-                    modifier = Modifier.weight(1f)
+                    onClick = onOpenCloudSync,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                WalletActionButton(
-                    text = "App Updates",
-                    icon = Icons.Outlined.SystemUpdate,
-                    onClick = onOpenUpdates,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    WalletActionButton(
+                        text = "Security & Privacy",
+                        icon = Icons.Outlined.Security,
+                        containerColor = colors.elevated,
+                        contentColor = colors.textPrimary,
+                        onClick = onOpenPrivacy,
+                        modifier = Modifier.weight(1f)
+                    )
+                    WalletActionButton(
+                        text = "App Updates",
+                        icon = Icons.Outlined.SystemUpdate,
+                        onClick = onOpenUpdates,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -455,7 +466,7 @@ fun SecurityPrivacyScreen(
                 Text("PRIVACY DASHBOARD", style = WalletTextStyles.dotBadge, color = colors.incomeText)
                 Spacer(Modifier.height(8.dp))
                 val audits = listOf(
-                    "Financial Database" to "100% On-Device Room SQLite (No cloud sync)",
+                    "Financial Database" to if (prefs.cloudSyncEnabled) "Room SQLite + E2EE Google Drive appDataFolder" else "100% On-Device Room SQLite (No cloud sync)",
                     "Analytics & Ads" to "0 third-party SDKs, 0 trackers, free forever",
                     "SMS & Accessibility" to "Never requested",
                     "Notification Access" to if (listenerGranted) "Enabled (approved apps only)" else "Disabled",

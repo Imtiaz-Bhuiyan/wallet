@@ -194,11 +194,14 @@ class WalletRepository(private val db: WalletDatabase) {
 
     suspend fun deleteTransaction(id: Long): TransactionEntity? = db.withTransaction {
         val existing = transactionDao.getById(id) ?: return@withTransaction null
+        val now = System.currentTimeMillis()
         if (!existing.transferGroupId.isNullOrBlank()) {
             transactionDao.getByTransferGroup(existing.transferGroupId).forEach {
+                extrasDao.upsertTombstone(SyncTombstoneEntity("TRANSACTION", it.syncUuid, now))
                 transactionDao.deleteById(it.id)
             }
         } else {
+            extrasDao.upsertTombstone(SyncTombstoneEntity("TRANSACTION", existing.syncUuid, now))
             transactionDao.deleteById(id)
         }
         existing
@@ -207,6 +210,7 @@ class WalletRepository(private val db: WalletDatabase) {
     suspend fun duplicateTransaction(tx: TransactionEntity): Long = saveTransaction(
         tx.copy(
             id = 0,
+            syncUuid = newSyncUuid(),
             timestampEpochMs = System.currentTimeMillis(),
             isAutoCaptured = false,
             externalReference = null,
@@ -217,6 +221,12 @@ class WalletRepository(private val db: WalletDatabase) {
     )
 
     suspend fun bulkDeleteTransactions(ids: List<Long>) = db.withTransaction {
+        val now = System.currentTimeMillis()
+        ids.forEach { id ->
+            transactionDao.getById(id)?.let {
+                extrasDao.upsertTombstone(SyncTombstoneEntity("TRANSACTION", it.syncUuid, now))
+            }
+        }
         transactionDao.deleteByIds(ids)
     }
 
@@ -254,10 +264,13 @@ class WalletRepository(private val db: WalletDatabase) {
             )
         }
 
-    suspend fun saveAccount(account: AccountEntity): Long = accountDao.insert(account)
-    suspend fun deleteAccount(account: AccountEntity) = accountDao.delete(account)
+    suspend fun saveAccount(account: AccountEntity): Long = accountDao.insert(account.copy(updatedAtEpochMs = System.currentTimeMillis()))
+    suspend fun deleteAccount(account: AccountEntity) = db.withTransaction {
+        extrasDao.upsertTombstone(SyncTombstoneEntity("ACCOUNT", account.syncUuid, System.currentTimeMillis()))
+        accountDao.delete(account)
+    }
 
-    suspend fun saveCategory(category: CategoryEntity): Long = categoryDao.insert(category)
+    suspend fun saveCategory(category: CategoryEntity): Long = categoryDao.insert(category.copy(updatedAtEpochMs = System.currentTimeMillis()))
     suspend fun deleteCategory(category: CategoryEntity) = db.withTransaction {
         val sqldb = db.openHelper.writableDatabase
         sqldb.execSQL("UPDATE transactions SET categoryId = NULL WHERE categoryId = ?", arrayOf(category.id))
@@ -266,14 +279,21 @@ class WalletRepository(private val db: WalletDatabase) {
         sqldb.execSQL("UPDATE transaction_templates SET categoryId = NULL WHERE categoryId = ?", arrayOf(category.id))
         sqldb.execSQL("UPDATE captured_notifications SET suggestedCategoryId = NULL WHERE suggestedCategoryId = ?", arrayOf(category.id))
         sqldb.execSQL("DELETE FROM categorisation_rules WHERE categoryId = ?", arrayOf(category.id))
+        extrasDao.upsertTombstone(SyncTombstoneEntity("CATEGORY", category.syncUuid, System.currentTimeMillis()))
         categoryDao.delete(category)
     }
 
-    suspend fun saveBudget(budget: BudgetEntity): Long = budgetDao.insert(budget)
-    suspend fun deleteBudget(budget: BudgetEntity) = budgetDao.delete(budget)
+    suspend fun saveBudget(budget: BudgetEntity): Long = budgetDao.insert(budget.copy(updatedAtEpochMs = System.currentTimeMillis()))
+    suspend fun deleteBudget(budget: BudgetEntity) = db.withTransaction {
+        extrasDao.upsertTombstone(SyncTombstoneEntity("BUDGET", budget.syncUuid, System.currentTimeMillis()))
+        budgetDao.delete(budget)
+    }
 
-    suspend fun saveGoal(goal: SavingsGoalEntity): Long = goalDao.insert(goal)
-    suspend fun deleteGoal(goal: SavingsGoalEntity) = goalDao.delete(goal)
+    suspend fun saveGoal(goal: SavingsGoalEntity): Long = goalDao.insert(goal.copy(updatedAtEpochMs = System.currentTimeMillis()))
+    suspend fun deleteGoal(goal: SavingsGoalEntity) = db.withTransaction {
+        extrasDao.upsertTombstone(SyncTombstoneEntity("GOAL", goal.syncUuid, System.currentTimeMillis()))
+        goalDao.delete(goal)
+    }
 
     /**
      * Contributes to or withdraws from a savings goal.
@@ -330,7 +350,7 @@ class WalletRepository(private val db: WalletDatabase) {
 
     suspend fun saveRecurringRule(rule: RecurringRuleEntity, previousAmountMinor: Long? = null, priceChangeNote: String = ""): Long =
         db.withTransaction {
-            val id = recurringDao.insert(rule)
+            val id = recurringDao.insert(rule.copy(updatedAtEpochMs = System.currentTimeMillis()))
             if (previousAmountMinor != null && previousAmountMinor != rule.amountMinor && rule.id != 0L) {
                 recurringDao.insertPriceHistory(
                     RecurringPriceHistoryEntity(
@@ -344,7 +364,10 @@ class WalletRepository(private val db: WalletDatabase) {
             id
         }
 
-    suspend fun deleteRecurringRule(rule: RecurringRuleEntity) = recurringDao.delete(rule)
+    suspend fun deleteRecurringRule(rule: RecurringRuleEntity) = db.withTransaction {
+        extrasDao.upsertTombstone(SyncTombstoneEntity("RECURRING", rule.syncUuid, System.currentTimeMillis()))
+        recurringDao.delete(rule)
+    }
 
     suspend fun skipNextRecurringOccurrence(rule: RecurringRuleEntity) {
         val next = BalanceAndBudgetEngine.nextDueDate(
@@ -416,8 +439,11 @@ class WalletRepository(private val db: WalletDatabase) {
             posted
         }
 
-    suspend fun saveCategorisationRule(rule: CategorisationRuleEntity): Long = ruleDao.insert(rule)
-    suspend fun deleteCategorisationRule(rule: CategorisationRuleEntity) = ruleDao.delete(rule)
+    suspend fun saveCategorisationRule(rule: CategorisationRuleEntity): Long = ruleDao.insert(rule.copy(updatedAtEpochMs = System.currentTimeMillis()))
+    suspend fun deleteCategorisationRule(rule: CategorisationRuleEntity) = db.withTransaction {
+        extrasDao.upsertTombstone(SyncTombstoneEntity("RULE", rule.syncUuid, System.currentTimeMillis()))
+        ruleDao.delete(rule)
+    }
     suspend fun dismissRuleSuggestion(merchantNormalized: String) {
         val current = ruleDao.getCorrection(merchantNormalized) ?: return
         ruleDao.upsertCorrection(current.copy(dismissed = true))
@@ -438,8 +464,11 @@ class WalletRepository(private val db: WalletDatabase) {
     suspend fun saveTemplate(template: TransactionTemplateEntity): Long = extrasDao.insertTemplate(template)
     suspend fun deleteTemplate(template: TransactionTemplateEntity) = extrasDao.deleteTemplate(template)
 
-    suspend fun saveDebt(debt: DebtEntryEntity): Long = extrasDao.insertDebt(debt)
-    suspend fun deleteDebt(debt: DebtEntryEntity) = extrasDao.deleteDebt(debt)
+    suspend fun saveDebt(debt: DebtEntryEntity): Long = extrasDao.insertDebt(debt.copy(updatedAtEpochMs = System.currentTimeMillis()))
+    suspend fun deleteDebt(debt: DebtEntryEntity) = db.withTransaction {
+        extrasDao.upsertTombstone(SyncTombstoneEntity("DEBT", debt.syncUuid, System.currentTimeMillis()))
+        extrasDao.deleteDebt(debt)
+    }
 
     /**
      * Atomically commits a verified CSV import preview, creating missing accounts/categories,

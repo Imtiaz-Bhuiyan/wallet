@@ -36,8 +36,8 @@ android {
         applicationId = customAppId
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("walletVersionCode")?.toString()?.toIntOrNull()) ?: 20002
-        versionName = (project.findProperty("walletVersionName")?.toString()) ?: "2.0.2"
+        versionCode = (project.findProperty("walletVersionCode")?.toString()?.toIntOrNull()) ?: 20100
+        versionName = (project.findProperty("walletVersionName")?.toString()) ?: "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -205,6 +205,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.mlkit.text.recognition)
+    implementation(libs.play.services.auth)
     "playImplementation"(libs.play.app.update)
 
     testImplementation(libs.junit)

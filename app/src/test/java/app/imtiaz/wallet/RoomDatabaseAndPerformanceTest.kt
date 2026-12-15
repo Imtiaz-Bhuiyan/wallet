@@ -6,8 +6,12 @@ import androidx.test.core.app.ApplicationProvider
 import app.imtiaz.wallet.core.database.WalletDatabase
 import app.imtiaz.wallet.core.database.entity.*
 import app.imtiaz.wallet.core.model.*
+import app.imtiaz.wallet.core.preferences.UserPreferencesRepository
+import app.imtiaz.wallet.core.preferences.walletDataStore
 import app.imtiaz.wallet.data.repository.CaptureRepository
+import app.imtiaz.wallet.data.repository.CloudSyncRepository
 import app.imtiaz.wallet.data.repository.WalletRepository
+import app.imtiaz.wallet.domain.CloudSyncEngine
 import app.imtiaz.wallet.domain.CsvImportExportEngine
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.runBlocking
@@ -233,6 +237,147 @@ class RoomDatabaseAndPerformanceTest {
         walletRepo.deleteCategory(groceries)
         assertThat(db.categoryDao().getById(groceries.id)).isNull()
         assertThat(db.transactionDao().getById(txId)?.categoryId).isNull()
+    }
+
+    @Test
+    fun databaseMigration_2_to_3_backfillsCanonicalSyncUuidsAndCreatesTombstones() {
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(2) {
+                    override fun onCreate(sqldb: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        sqldb.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, iconKey TEXT NOT NULL, colorHex INTEGER NOT NULL, currencyCode TEXT NOT NULL, openingBalanceMinor INTEGER NOT NULL, linkedPackageName TEXT, maskedCardLast4 TEXT, includeInTotal INTEGER NOT NULL, isArchived INTEGER NOT NULL, isPinned INTEGER NOT NULL, sortOrder INTEGER NOT NULL, createdAtEpochMs INTEGER NOT NULL)")
+                        sqldb.execSQL("CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, iconKey TEXT NOT NULL, colorHex INTEGER NOT NULL, isSystem INTEGER NOT NULL, isArchived INTEGER NOT NULL, sortOrder INTEGER NOT NULL)")
+                        sqldb.execSQL("CREATE TABLE transactions (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, type TEXT NOT NULL, amountMinor INTEGER NOT NULL, currencyCode TEXT NOT NULL, accountId INTEGER NOT NULL, merchant TEXT NOT NULL, timestampEpochMs INTEGER NOT NULL, updatedAtEpochMs INTEGER NOT NULL)")
+                        sqldb.execSQL("CREATE TABLE budgets (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, amountMinor INTEGER NOT NULL)")
+                        sqldb.execSQL("CREATE TABLE savings_goals (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, targetAmountMinor INTEGER NOT NULL)")
+                        sqldb.execSQL("CREATE TABLE recurring_rules (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, amountMinor INTEGER NOT NULL)")
+                        sqldb.execSQL("CREATE TABLE categorisation_rules (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, pattern TEXT NOT NULL)")
+                        sqldb.execSQL("CREATE TABLE debt_entries (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, personName TEXT NOT NULL, amountMinor INTEGER NOT NULL)")
+
+                        sqldb.execSQL("INSERT INTO accounts (name, type, iconKey, colorHex, currencyCode, openingBalanceMinor, includeInTotal, isArchived, isPinned, sortOrder, createdAtEpochMs) VALUES ('Main Bank', 'BANK', 'bank', 0, 'EUR', 50000, 1, 0, 1, 0, 1000)")
+                        sqldb.execSQL("INSERT INTO categories (name, type, iconKey, colorHex, isSystem, isArchived, sortOrder) VALUES ('Groceries', 'EXPENSE', 'groceries', 0, 1, 0, 0)")
+                        sqldb.execSQL("INSERT INTO transactions (type, amountMinor, currencyCode, accountId, merchant, timestampEpochMs, updatedAtEpochMs) VALUES ('EXPENSE', 1250, 'EUR', 1, 'Rimi', 1700000000000, 1700000000000)")
+                    }
+                    override fun onUpgrade(sqldb: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        val sqldb = helper.writableDatabase
+        WalletDatabase.MIGRATION_2_3.migrate(sqldb)
+
+        sqldb.query("SELECT syncUuid FROM accounts WHERE name = 'Main Bank'").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.getString(0)).isEqualTo("sys-acc-main-bank")
+        }
+        sqldb.query("SELECT syncUuid FROM categories WHERE name = 'Groceries'").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.getString(0)).isEqualTo("sys-cat-expense-groceries")
+        }
+        sqldb.query("SELECT syncUuid FROM transactions WHERE merchant = 'Rimi'").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.getString(0)).isNotEmpty()
+        }
+        sqldb.execSQL("INSERT INTO sync_tombstones (entityType, syncUuid, deletedAtEpochMs) VALUES ('transaction', 'tx-123', 1700000005000)")
+        sqldb.query("SELECT COUNT(*) FROM sync_tombstones").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.getInt(0)).isEqualTo(1)
+        }
+        helper.close()
+    }
+
+    @Test
+    fun twoDeviceRoomSync_mergesEditsPropagatesDeletesAndDeduplicatesDefaults() = runBlocking {
+        // Device B (Tablet) gets its own fresh Room DB seeded with identical canonical defaults
+        val tabletDb = Room.inMemoryDatabaseBuilder(context, WalletDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            WalletDatabase.seedDefaultsIfNeeded(tabletDb)
+            val tabletWalletRepo = WalletRepository(tabletDb)
+            val prefsRepo = UserPreferencesRepository(context.walletDataStore)
+            val phoneSync = CloudSyncRepository(context, db, prefsRepo)
+            val tabletSync = CloudSyncRepository(context, tabletDb, prefsRepo)
+
+            // Phone adds a €12.50 Rimi expense and a custom Revolut account
+            val phoneMainAcc = db.accountDao().getAllAccountsSync().first { it.name == "Main Bank" }
+            val phoneGroceries = db.categoryDao().findByNameAndType("Groceries", TransactionType.EXPENSE)!!
+            val phoneTxId = walletRepo.saveTransaction(
+                TransactionEntity(
+                    type = TransactionType.EXPENSE,
+                    amountMinor = 12_50L,
+                    currencyCode = "EUR",
+                    accountId = phoneMainAcc.id,
+                    categoryId = phoneGroceries.id,
+                    merchant = "Rimi",
+                    timestampEpochMs = 1_700_000_000_000L
+                )
+            )
+            walletRepo.saveAccount(
+                AccountEntity(
+                    name = "Revolut",
+                    type = AccountType.DIGITAL_WALLET,
+                    openingBalanceMinor = 250_00L
+                )
+            )
+
+            // Tablet adds a €500.00 Salary income on its own Main Bank
+            val tabletMainAcc = tabletDb.accountDao().getAllAccountsSync().first { it.name == "Main Bank" }
+            val tabletSalary = tabletDb.categoryDao().findByNameAndType("Salary", TransactionType.INCOME)!!
+            tabletWalletRepo.saveTransaction(
+                TransactionEntity(
+                    type = TransactionType.INCOME,
+                    amountMinor = 500_00L,
+                    currencyCode = "EUR",
+                    accountId = tabletMainAcc.id,
+                    categoryId = tabletSalary.id,
+                    merchant = "TalTech",
+                    timestampEpochMs = 1_700_000_060_000L
+                )
+            )
+
+            // Simulate encrypted cloud handoff: Phone -> Cloud -> Tablet -> Cloud -> Phone
+            val passphrase = "SyncTestPassphrase2026"
+            val phoneBlob = CloudSyncEngine.encryptEnvelope(phoneSync.exportLocalEnvelope(), passphrase)
+            val cloudOnTablet = CloudSyncEngine.decryptEnvelope(phoneBlob, passphrase)
+            val mergedOnTablet = CloudSyncEngine.mergeEnvelopes(tabletSync.exportLocalEnvelope(), cloudOnTablet, "tablet")
+            tabletSync.applyMergedEnvelope(mergedOnTablet.merged)
+
+            // Tablet now must have exact 19 categories (no duplicates!), 3 accounts, 2 transactions
+            assertThat(tabletDb.categoryDao().getAllSync()).hasSize(19)
+            assertThat(tabletDb.accountDao().getAllAccountsSync()).hasSize(3)
+            assertThat(tabletDb.transactionDao().getAllSync()).hasSize(2)
+            val tabletMainBalance = tabletWalletRepo.getAllAccountsWithBalancesSync()
+                .first { it.account.name == "Main Bank" }.currentBalanceMinor
+            assertThat(tabletMainBalance).isEqualTo(487_50L) // +500 - 12.50
+
+            // Sync back to Phone
+            val tabletBlob = CloudSyncEngine.encryptEnvelope(tabletSync.exportLocalEnvelope(), passphrase)
+            val mergedOnPhone = CloudSyncEngine.mergeEnvelopes(
+                phoneSync.exportLocalEnvelope(),
+                CloudSyncEngine.decryptEnvelope(tabletBlob, passphrase),
+                "phone"
+            )
+            phoneSync.applyMergedEnvelope(mergedOnPhone.merged)
+            assertThat(db.transactionDao().getAllSync()).hasSize(2)
+
+            // Now Phone deletes Rimi transaction -> syncs to Tablet -> Rimi must disappear on Tablet!
+            walletRepo.deleteTransaction(phoneTxId)
+            val deleteBlob = CloudSyncEngine.encryptEnvelope(phoneSync.exportLocalEnvelope(), passphrase)
+            val mergedAfterDelete = CloudSyncEngine.mergeEnvelopes(
+                tabletSync.exportLocalEnvelope(),
+                CloudSyncEngine.decryptEnvelope(deleteBlob, passphrase),
+                "tablet"
+            )
+            tabletSync.applyMergedEnvelope(mergedAfterDelete.merged)
+            assertThat(tabletDb.transactionDao().getAllSync()).hasSize(1)
+            assertThat(tabletDb.transactionDao().getAllSync().first().merchant).isEqualTo("TalTech")
+            val finalMainBalance = tabletWalletRepo.getAllAccountsWithBalancesSync()
+                .first { it.account.name == "Main Bank" }.currentBalanceMinor
+            assertThat(finalMainBalance).isEqualTo(500_00L)
+        } finally {
+            tabletDb.close()
+        }
     }
 
     @Test

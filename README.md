@@ -8,7 +8,8 @@ A completely free, offline-first, privacy-focused native Android personal financ
 - **7 Native Jetpack Glance Home Screen Widgets** (Small, Medium, Large, Quick Add, Savings Goal, Upcoming Bills, Daily Allowance).
 - **On-device ML Kit OCR Receipt Scanner** (completely local, zero cloud).
 - **Saldori CSV, Wallet CSV, Bank CSV Column Mapper, Legacy Wallet v1 JSON Migration, AES-256-GCM Encrypted Backups & Printable PDF Reports**.
-- **SHA-256 & Signing-Certificate Verified Automatic Updates** via GitHub Releases.
+- **Optional Zero-Knowledge Encrypted Google Drive Sync (`appDataFolder`)** for multi-device phone + tablet sync with AES-256-GCM client-side encryption and Last-Write-Wins + Tombstone merging.
+- **SHA-256 & Signing-Certificate Verified Automatic Updates** via GitHub Releases (available in `standard` seamless-sideload and `autocapture` full notification-listener editions).
 
 ---
 
@@ -23,21 +24,22 @@ A completely free, offline-first, privacy-focused native Android personal financ
 Requires **JDK 17** and **Android SDK 35** (`compileSdk = 35`, `minSdk = 26`).
 
 ```bash
-# Run all unit, parser, CSV, encryption, migration & 50k-row performance tests
-./gradlew :app:testGithubDebugUnitTest
+# Run all unit, parser, CSV, encryption, migration, cloud sync & 50k-row performance tests
+./gradlew :app:testGithubStandardDebugUnitTest :app:testGithubAutocaptureDebugUnitTest
 
 # Run Android Lint
-./gradlew :app:lintGithubDebug
+./gradlew :app:lintGithubStandardDebug :app:lintGithubAutocaptureDebug
 
-# Build Debug APK + Synthetic Bank Notifier APK
-./gradlew :app:assembleGithubDebug :test-bank-notifier:assembleDebug
+# Build Debug APKs + Synthetic Bank Notifier APK
+./gradlew :app:assembleGithubStandardDebug :app:assembleGithubAutocaptureDebug :test-bank-notifier:assembleDebug
 
-# Build Signed Release APK (see docs/RELEASE_AND_SIGNING.md)
-./gradlew :app:assembleGithubRelease
+# Build Signed Release APKs (see docs/RELEASE_AND_SIGNING.md)
+./gradlew :app:assembleGithubStandardRelease :app:assembleGithubAutocaptureRelease
 ```
 
 ## Documentation
 
 - [Architecture & Database Schema](docs/ARCHITECTURE.md)
+- [Optional Encrypted Google Drive Sync](docs/CLOUD_SYNC.md)
 - [Signing Key Management, GitHub Actions & Releases](docs/RELEASE_AND_SIGNING.md)
 - [Adding Bank Notification Parsers](docs/BANK_PARSERS.md)

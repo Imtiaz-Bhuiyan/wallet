@@ -22,6 +22,7 @@ class AppContainer(application: Application) {
     val backupRepository: BackupRepository = BackupRepository(application, database, preferencesRepository)
     val updateRepository: UpdateRepository = UpdateRepository(application, preferencesRepository)
     val exchangeRateRepository: ExchangeRateRepository = ExchangeRateRepository(database, preferencesRepository)
+    val cloudSyncRepository: CloudSyncRepository = CloudSyncRepository(application, database, preferencesRepository)
 }
 
 class WalletApplication : Application(), Configuration.Provider {
@@ -48,6 +49,11 @@ class WalletApplication : Application(), Configuration.Provider {
                     this@WalletApplication,
                     if (prefs.autoCheckUpdates) prefs.updateCheckInterval else app.imtiaz.wallet.core.model.UpdateCheckInterval.DISABLED,
                     prefs.allowMobileDataUpdate
+                )
+                WalletWorkScheduler.syncCloudSyncSchedule(
+                    this@WalletApplication,
+                    prefs.cloudSyncEnabled,
+                    prefs.cloudSyncMode
                 )
             }
         }

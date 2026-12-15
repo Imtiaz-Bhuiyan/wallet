@@ -34,6 +34,7 @@ private data class MoreTile(
 @Composable
 fun MoreHubScreen(
     pendingCapturesCount: Int,
+    cloudSyncEnabled: Boolean = false,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -58,6 +59,14 @@ fun MoreHubScreen(
         MoreTile(WalletRoutes.RECEIPT_SCANNER, "Receipt Scanner", "On-device offline OCR", "receipt", 0xFF7BE8E3),
         MoreTile(WalletRoutes.IMPORT_EXPORT, "Import & Export", "Saldori CSV, JSON, PDF", "import", 0xFFE4C1F9),
         MoreTile(WalletRoutes.BACKUPS, "Backups", "Encrypted SAF snapshots", "backup", 0xFF68E5A1),
+        MoreTile(
+            WalletRoutes.CLOUD_SYNC,
+            "Cloud Sync",
+            "Encrypted Drive sync",
+            "cloud",
+            0xFF83B9FF,
+            badge = if (cloudSyncEnabled) "E2EE ON" else "OPTIONAL"
+        ),
         MoreTile(WalletRoutes.APPEARANCE, "Appearance", "Themes, accents & icons", "appearance", 0xFFFFA8D5),
         MoreTile(WalletRoutes.PRIVACY, "Security & Privacy", "Biometric, PIN & audit", "security", 0xFF83B9FF),
         MoreTile(WalletRoutes.EXTRAS, "Extras & Debts", "Streaks, lent & templates", "star", 0xFFFFD66B),

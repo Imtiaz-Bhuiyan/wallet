@@ -120,6 +120,35 @@ object WalletCrypto {
         }
     }.getOrNull()
 
+    /**
+     * Seals a short secret (such as the user's Cloud Sync passphrase) locally using Android Keystore AES-256-GCM.
+     * Returns Base64(IV || CIPHERTEXT) so plaintext passphrases are never persisted to disk.
+     */
+    fun sealWithKeystore(plainText: String): String? = runCatching {
+        val key = getOrCreateKeystoreKey() ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val out = ByteArray(1 + iv.size + ct.size)
+        out[0] = iv.size.toByte()
+        iv.copyInto(out, 1)
+        ct.copyInto(out, 1 + iv.size)
+        Base64.getEncoder().encodeToString(out)
+    }.getOrNull()
+
+    fun unsealWithKeystore(sealedB64: String): String? = runCatching {
+        if (sealedB64.isBlank()) return null
+        val key = getOrCreateKeystoreKey() ?: return null
+        val raw = Base64.getDecoder().decode(sealedB64)
+        val ivLen = raw[0].toInt() and 0xFF
+        val iv = raw.copyOfRange(1, 1 + ivLen)
+        val ct = raw.copyOfRange(1 + ivLen, raw.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.doFinal(ct).toString(Charsets.UTF_8)
+    }.getOrNull()
+
     private fun pbkdf2(password: CharArray, salt: ByteArray, iterations: Int, keyBits: Int): ByteArray {
         val spec = PBEKeySpec(password, salt, iterations, keyBits)
         return try {

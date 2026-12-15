@@ -20,6 +20,7 @@ documentfile = "1.0.1"
 profileinstaller = "1.4.1"
 mlkitTextRecognition = "16.0.1"
 playAppUpdate = "2.1.0"
+playServicesAuth = "21.3.0"
 junit = "4.13.2"
 robolectric = "4.14.1"
 truth = "1.4.4"
@@ -78,6 +79,7 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 play-app-update = { group = "com.google.android.play", name = "app-update-ktx", version.ref = "playAppUpdate" }
+play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }

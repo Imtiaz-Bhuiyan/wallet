@@ -178,3 +178,10 @@ enum class DebtDirection(val label: String) {
     LENT("Lent to"),
     BORROWED("Borrowed from")
 }
+
+@Serializable
+enum class CloudSyncMode(val label: String) {
+    MANUAL("Manual only"),
+    WIFI_ONLY("Auto on Wi-Fi"),
+    ANY_NETWORK("Auto on any network")
+}

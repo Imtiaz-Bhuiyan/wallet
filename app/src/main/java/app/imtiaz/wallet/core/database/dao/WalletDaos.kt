@@ -532,4 +532,17 @@ interface ExtrasDao {
 
     @Query("UPDATE import_batches SET isUndone = 1 WHERE id = :id")
     suspend fun markBatchUndone(id: Long)
+
+    // Sync Tombstones
+    @Query("SELECT * FROM sync_tombstones")
+    suspend fun getAllTombstonesSync(): List<SyncTombstoneEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTombstone(entry: SyncTombstoneEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAllTombstones(entries: List<SyncTombstoneEntity>)
+
+    @Query("DELETE FROM sync_tombstones")
+    suspend fun deleteAllTombstones()
 }

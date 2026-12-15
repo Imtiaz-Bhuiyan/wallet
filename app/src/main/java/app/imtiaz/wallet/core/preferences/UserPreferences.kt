@@ -64,7 +64,14 @@ data class UserPreferences(
     val lastUpdateCheckEpochMs: Long = 0L,
     val lastSeenVersionCode: Int = 0,
     val onlineExchangeRatesEnabled: Boolean = false,
-    val storeNotificationTextForDebug: Boolean = false
+    val storeNotificationTextForDebug: Boolean = false,
+    // Optional End-to-End Encrypted Google Drive Sync (appDataFolder)
+    val cloudSyncEnabled: Boolean = false,
+    val cloudSyncMode: CloudSyncMode = CloudSyncMode.WIFI_ONLY,
+    val cloudSyncLastEpochMs: Long = 0L,
+    val cloudSyncLastStatus: String = "Not connected",
+    val cloudSyncDeviceId: String = "",
+    val cloudSyncSealedPassphrase: String = ""
 ) {
     fun moneyFormatConfig(respectPrivacy: Boolean = true): MoneyFormatConfig = MoneyFormatConfig(
         symbolPosition = currencySymbolPosition,
@@ -124,6 +131,12 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val LAST_SEEN_VERSION = intPreferencesKey("last_seen_version")
         val ONLINE_RATES = booleanPreferencesKey("online_rates")
+        val CLOUD_SYNC_ENABLED = booleanPreferencesKey("cloud_sync_enabled")
+        val CLOUD_SYNC_MODE = stringPreferencesKey("cloud_sync_mode")
+        val CLOUD_SYNC_LAST_MS = longPreferencesKey("cloud_sync_last_ms")
+        val CLOUD_SYNC_LAST_STATUS = stringPreferencesKey("cloud_sync_last_status")
+        val CLOUD_SYNC_DEVICE_ID = stringPreferencesKey("cloud_sync_device_id")
+        val CLOUD_SYNC_SEALED_PASS = stringPreferencesKey("cloud_sync_sealed_pass")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data
@@ -188,7 +201,13 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
                 remindLaterUntilEpochMs = p[Keys.REMIND_LATER_MS] ?: 0L,
                 lastUpdateCheckEpochMs = p[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
                 lastSeenVersionCode = p[Keys.LAST_SEEN_VERSION] ?: 0,
-                onlineExchangeRatesEnabled = p[Keys.ONLINE_RATES] ?: false
+                onlineExchangeRatesEnabled = p[Keys.ONLINE_RATES] ?: false,
+                cloudSyncEnabled = p[Keys.CLOUD_SYNC_ENABLED] ?: false,
+                cloudSyncMode = p[Keys.CLOUD_SYNC_MODE]?.let { runCatching { CloudSyncMode.valueOf(it) }.getOrNull() } ?: CloudSyncMode.WIFI_ONLY,
+                cloudSyncLastEpochMs = p[Keys.CLOUD_SYNC_LAST_MS] ?: 0L,
+                cloudSyncLastStatus = p[Keys.CLOUD_SYNC_LAST_STATUS] ?: "Not connected",
+                cloudSyncDeviceId = p[Keys.CLOUD_SYNC_DEVICE_ID] ?: "",
+                cloudSyncSealedPassphrase = p[Keys.CLOUD_SYNC_SEALED_PASS] ?: ""
             )
         }
 
@@ -261,4 +280,18 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setLastUpdateCheck(ms: Long) = update { it[Keys.LAST_UPDATE_CHECK_MS] = ms }
     suspend fun setLastSeenVersionCode(code: Int) = update { it[Keys.LAST_SEEN_VERSION] = code }
     suspend fun setOnlineExchangeRatesEnabled(enabled: Boolean) = update { it[Keys.ONLINE_RATES] = enabled }
+    suspend fun setCloudSyncEnabled(enabled: Boolean) = update { it[Keys.CLOUD_SYNC_ENABLED] = enabled }
+    suspend fun setCloudSyncMode(mode: CloudSyncMode) = update { it[Keys.CLOUD_SYNC_MODE] = mode.name }
+    suspend fun setCloudSyncResult(epochMs: Long, status: String) = update {
+        if (epochMs > 0L) it[Keys.CLOUD_SYNC_LAST_MS] = epochMs
+        it[Keys.CLOUD_SYNC_LAST_STATUS] = status
+    }
+    suspend fun setCloudSyncSealedPassphrase(sealed: String) = update { it[Keys.CLOUD_SYNC_SEALED_PASS] = sealed }
+    suspend fun ensureCloudSyncDeviceId(): String {
+        val existing = current().cloudSyncDeviceId
+        if (existing.isNotBlank()) return existing
+        val generated = java.util.UUID.randomUUID().toString()
+        update { it[Keys.CLOUD_SYNC_DEVICE_ID] = generated }
+        return generated
+    }
 }

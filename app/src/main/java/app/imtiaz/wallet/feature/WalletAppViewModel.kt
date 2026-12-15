@@ -11,6 +11,7 @@ import app.imtiaz.wallet.WalletApplication
 import app.imtiaz.wallet.core.database.entity.*
 import app.imtiaz.wallet.core.model.*
 import app.imtiaz.wallet.core.preferences.UserPreferences
+import app.imtiaz.wallet.data.repository.DriveAuthOutcome
 import app.imtiaz.wallet.data.repository.RestoreMode
 import app.imtiaz.wallet.data.repository.TransactionFilter
 import app.imtiaz.wallet.domain.*
@@ -18,6 +19,7 @@ import app.imtiaz.wallet.feature.home.HomeDashboardUiState
 import app.imtiaz.wallet.feature.updates.AppUpdatesUiState
 import app.imtiaz.wallet.service.WalletWorkScheduler
 import app.imtiaz.wallet.widget.WalletWidgetRefresher
+import com.google.android.gms.auth.api.identity.Identity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -33,6 +35,14 @@ data class SnackbarUndoAction(
     val onUndo: (suspend () -> Unit)? = null
 )
 
+data class CloudSyncUiState(
+    val syncing: Boolean = false,
+    val pendingConsentIntent: android.app.PendingIntent? = null,
+    val pendingAction: String = "sync",
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class WalletAppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as WalletApplication
@@ -43,6 +53,7 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     val updateRepo = container.updateRepository
     val prefsRepo = container.preferencesRepository
     val rateRepo = container.exchangeRateRepository
+    val cloudSyncRepo = container.cloudSyncRepository
 
     val prefs: StateFlow<UserPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
@@ -234,6 +245,10 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     private val _updatesState = MutableStateFlow(AppUpdatesUiState())
     val updatesState: StateFlow<AppUpdatesUiState> = _updatesState.asStateFlow()
 
+    // Cloud Sync state
+    private val _cloudSyncState = MutableStateFlow(CloudSyncUiState())
+    val cloudSyncState: StateFlow<CloudSyncUiState> = _cloudSyncState.asStateFlow()
+
     // Snackbar / Undo events
     private val _snackbarEvents = MutableSharedFlow<SnackbarUndoAction>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<SnackbarUndoAction> = _snackbarEvents.asSharedFlow()
@@ -270,7 +285,22 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun notifyWidgets() {
-        viewModelScope.launch { WalletWidgetRefresher.refreshAll(app) }
+        viewModelScope.launch {
+            WalletWidgetRefresher.refreshAll(app)
+            val p = prefsRepo.current()
+            if (p.cloudSyncEnabled && p.cloudSyncMode != CloudSyncMode.MANUAL) {
+                runCatching { WalletWorkScheduler.enqueueDebouncedCloudSync(app, p.cloudSyncMode) }
+            }
+        }
+    }
+
+    private fun triggerDebouncedCloudSync() {
+        viewModelScope.launch {
+            val p = prefsRepo.current()
+            if (p.cloudSyncEnabled && p.cloudSyncMode != CloudSyncMode.MANUAL) {
+                runCatching { WalletWorkScheduler.enqueueDebouncedCloudSync(app, p.cloudSyncMode) }
+            }
+        }
     }
 
     fun saveTransaction(
@@ -398,10 +428,10 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    fun saveCategory(cat: CategoryEntity) = viewModelScope.launch { walletRepo.saveCategory(cat) }
-    fun deleteCategory(cat: CategoryEntity) = viewModelScope.launch { walletRepo.deleteCategory(cat) }
-    fun saveCategorisationRule(rule: CategorisationRuleEntity) = viewModelScope.launch { walletRepo.saveCategorisationRule(rule) }
-    fun deleteCategorisationRule(rule: CategorisationRuleEntity) = viewModelScope.launch { walletRepo.deleteCategorisationRule(rule) }
+    fun saveCategory(cat: CategoryEntity) = viewModelScope.launch { walletRepo.saveCategory(cat); triggerDebouncedCloudSync() }
+    fun deleteCategory(cat: CategoryEntity) = viewModelScope.launch { walletRepo.deleteCategory(cat); triggerDebouncedCloudSync() }
+    fun saveCategorisationRule(rule: CategorisationRuleEntity) = viewModelScope.launch { walletRepo.saveCategorisationRule(rule); triggerDebouncedCloudSync() }
+    fun deleteCategorisationRule(rule: CategorisationRuleEntity) = viewModelScope.launch { walletRepo.deleteCategorisationRule(rule); triggerDebouncedCloudSync() }
     fun dismissRuleSuggestion(key: String) = viewModelScope.launch { walletRepo.dismissRuleSuggestion(key) }
 
     fun saveBudget(b: BudgetEntity) = viewModelScope.launch {
@@ -577,8 +607,8 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // Extras
-    fun saveDebt(debt: DebtEntryEntity) = viewModelScope.launch { walletRepo.saveDebt(debt) }
-    fun deleteDebt(debt: DebtEntryEntity) = viewModelScope.launch { walletRepo.deleteDebt(debt) }
+    fun saveDebt(debt: DebtEntryEntity) = viewModelScope.launch { walletRepo.saveDebt(debt); triggerDebouncedCloudSync() }
+    fun deleteDebt(debt: DebtEntryEntity) = viewModelScope.launch { walletRepo.deleteDebt(debt); triggerDebouncedCloudSync() }
     fun toggleReimbursed(tx: TransactionEntity) = viewModelScope.launch {
         walletRepo.saveTransaction(tx.copy(isReimbursed = !tx.isReimbursed))
     }
@@ -633,5 +663,137 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     fun syncUpdateSchedule(interval: UpdateCheckInterval, allowMobile: Boolean) = viewModelScope.launch {
         prefsRepo.setUpdateCheckInterval(interval)
         WalletWorkScheduler.syncUpdateSchedule(app, interval, allowMobile)
+    }
+
+    // Encrypted Google Drive Cloud Sync
+    fun saveCloudSyncPassphrase(passphrase: String) = viewModelScope.launch {
+        if (passphrase.length < 6) {
+            _cloudSyncState.update { it.copy(errorMessage = "Sync passphrase must be at least 6 characters.") }
+            return@launch
+        }
+        val ok = cloudSyncRepo.saveSyncPassphrase(passphrase)
+        if (ok) {
+            _cloudSyncState.update {
+                it.copy(
+                    errorMessage = null,
+                    statusMessage = "Sync passphrase sealed securely in Android Keystore."
+                )
+            }
+            _snackbarEvents.emit(SnackbarUndoAction("Sync passphrase saved"))
+        } else {
+            _cloudSyncState.update { it.copy(errorMessage = "Could not seal passphrase with Android Keystore.") }
+        }
+    }
+
+    fun triggerCloudSync() = viewModelScope.launch {
+        val passphrase = cloudSyncRepo.loadSyncPassphrase()
+        if (passphrase.isNullOrBlank()) {
+            _cloudSyncState.update { it.copy(errorMessage = "Set a Sync Passphrase first so your data is encrypted before upload.") }
+            return@launch
+        }
+        _cloudSyncState.update { it.copy(syncing = true, errorMessage = null, statusMessage = "Connecting to Google Drive...") }
+        when (val auth = cloudSyncRepo.requestDriveAuthorization()) {
+            is DriveAuthOutcome.Ready -> executeDriveSync(auth.accessToken, passphrase)
+            is DriveAuthOutcome.NeedsConsent -> _cloudSyncState.update {
+                it.copy(syncing = false, pendingConsentIntent = auth.pendingIntent, pendingAction = "sync", statusMessage = null)
+            }
+            is DriveAuthOutcome.Error -> _cloudSyncState.update {
+                it.copy(syncing = false, errorMessage = auth.message, statusMessage = null)
+            }
+        }
+    }
+
+    fun requestDeleteCloudCopy() = viewModelScope.launch {
+        _cloudSyncState.update { it.copy(syncing = true, errorMessage = null, statusMessage = "Connecting to Google Drive...") }
+        when (val auth = cloudSyncRepo.requestDriveAuthorization()) {
+            is DriveAuthOutcome.Ready -> executeDeleteCloudCopy(auth.accessToken)
+            is DriveAuthOutcome.NeedsConsent -> _cloudSyncState.update {
+                it.copy(syncing = false, pendingConsentIntent = auth.pendingIntent, pendingAction = "delete", statusMessage = null)
+            }
+            is DriveAuthOutcome.Error -> _cloudSyncState.update {
+                it.copy(syncing = false, errorMessage = auth.message, statusMessage = null)
+            }
+        }
+    }
+
+    fun consumePendingConsentIntent() {
+        _cloudSyncState.update { it.copy(pendingConsentIntent = null) }
+    }
+
+    fun onDriveConsentResult(data: android.content.Intent?) = viewModelScope.launch {
+        val action = _cloudSyncState.value.pendingAction
+        if (data == null) {
+            _cloudSyncState.update { it.copy(syncing = false, errorMessage = "Google Drive sign-in was cancelled.") }
+            return@launch
+        }
+        val token = runCatching {
+            Identity.getAuthorizationClient(app).getAuthorizationResultFromIntent(data).accessToken
+        }.getOrNull()
+        if (token.isNullOrBlank()) {
+            _cloudSyncState.update { it.copy(syncing = false, errorMessage = "Google Drive did not return an authorization token.") }
+            return@launch
+        }
+        if (action == "delete") {
+            executeDeleteCloudCopy(token)
+        } else {
+            val passphrase = cloudSyncRepo.loadSyncPassphrase()
+            if (passphrase.isNullOrBlank()) {
+                _cloudSyncState.update { it.copy(syncing = false, errorMessage = "Sync passphrase missing. Please re-enter it.") }
+            } else {
+                executeDriveSync(token, passphrase)
+            }
+        }
+    }
+
+    private suspend fun executeDriveSync(accessToken: String, passphrase: String) {
+        _cloudSyncState.update { it.copy(syncing = true, errorMessage = null, statusMessage = "Encrypting & merging with Google Drive...") }
+        val res = cloudSyncRepo.syncWithGoogleDrive(accessToken, passphrase)
+        res.fold(
+            onSuccess = { stats ->
+                val p = prefsRepo.current()
+                WalletWorkScheduler.syncCloudSyncSchedule(app, true, p.cloudSyncMode)
+                WalletWidgetRefresher.refreshAll(app)
+                val msg = "Synced ${stats.transactionsTotal} transactions (${stats.pulledChanges} pulled, ${stats.deletedByTombstone} removed)"
+                _cloudSyncState.update { it.copy(syncing = false, statusMessage = msg, errorMessage = null) }
+                _snackbarEvents.emit(SnackbarUndoAction("Cloud sync complete"))
+            },
+            onFailure = { err ->
+                _cloudSyncState.update { it.copy(syncing = false, errorMessage = err.message ?: "Cloud sync failed", statusMessage = null) }
+            }
+        )
+    }
+
+    private suspend fun executeDeleteCloudCopy(accessToken: String) {
+        _cloudSyncState.update { it.copy(syncing = true, errorMessage = null, statusMessage = "Deleting encrypted cloud copy...") }
+        val res = cloudSyncRepo.deleteCloudSyncData(accessToken)
+        res.fold(
+            onSuccess = {
+                WalletWorkScheduler.syncCloudSyncSchedule(app, false, CloudSyncMode.MANUAL)
+                _cloudSyncState.update {
+                    it.copy(syncing = false, statusMessage = "Encrypted cloud file deleted. Local data is untouched.", errorMessage = null)
+                }
+                _snackbarEvents.emit(SnackbarUndoAction("Cloud sync copy deleted"))
+            },
+            onFailure = { err ->
+                _cloudSyncState.update { it.copy(syncing = false, errorMessage = err.message ?: "Failed to delete cloud file") }
+            }
+        )
+    }
+
+    fun setCloudSyncMode(mode: CloudSyncMode) = viewModelScope.launch {
+        prefsRepo.setCloudSyncMode(mode)
+        val enabled = prefsRepo.current().cloudSyncEnabled
+        WalletWorkScheduler.syncCloudSyncSchedule(app, enabled, mode)
+    }
+
+    fun disconnectCloudSync(clearPassphrase: Boolean) = viewModelScope.launch {
+        prefsRepo.setCloudSyncEnabled(false)
+        if (clearPassphrase) prefsRepo.setCloudSyncSealedPassphrase("")
+        prefsRepo.setCloudSyncResult(0L, "Disconnected (local-only)")
+        WalletWorkScheduler.syncCloudSyncSchedule(app, false, CloudSyncMode.MANUAL)
+        _cloudSyncState.update {
+            it.copy(syncing = false, statusMessage = "Cloud sync paused. All data stays on this device.", errorMessage = null)
+        }
+        _snackbarEvents.emit(SnackbarUndoAction("Cloud sync disconnected"))
     }
 }

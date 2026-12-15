@@ -13,7 +13,9 @@ import androidx.work.*
 import app.imtiaz.wallet.MainActivity
 import app.imtiaz.wallet.WalletApplication
 import app.imtiaz.wallet.core.model.BackupSchedule
+import app.imtiaz.wallet.core.model.CloudSyncMode
 import app.imtiaz.wallet.core.model.UpdateCheckInterval
+import app.imtiaz.wallet.data.repository.DriveAuthOutcome
 import app.imtiaz.wallet.domain.BalanceAndBudgetEngine
 import app.imtiaz.wallet.widget.WalletWidgetRefresher
 import java.time.LocalDate
@@ -178,11 +180,43 @@ class AppUpdateCheckWorker(
     }
 }
 
+class CloudSyncWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as? WalletApplication ?: return Result.success()
+        val prefs = app.container.preferencesRepository.current()
+        if (!prefs.cloudSyncEnabled) return Result.success()
+        val passphrase = app.container.cloudSyncRepository.loadSyncPassphrase() ?: return Result.success()
+
+        return when (val auth = app.container.cloudSyncRepository.requestDriveAuthorization()) {
+            is DriveAuthOutcome.Ready -> {
+                val res = app.container.cloudSyncRepository.syncWithGoogleDrive(auth.accessToken, passphrase)
+                res.fold(
+                    onSuccess = { stats ->
+                        if (stats.pulledChanges > 0 || stats.deletedByTombstone > 0) {
+                            WalletWidgetRefresher.refreshAll(applicationContext)
+                        }
+                        Result.success()
+                    },
+                    onFailure = {
+                        if (runAttemptCount < 2) Result.retry() else Result.success()
+                    }
+                )
+            }
+            is DriveAuthOutcome.NeedsConsent, is DriveAuthOutcome.Error -> Result.success()
+        }
+    }
+}
+
 object WalletWorkScheduler {
     private const val WORK_RECURRING = "wallet_recurring_work"
     private const val WORK_BUDGETS = "wallet_budget_alerts_work"
     private const val WORK_BACKUP = "wallet_scheduled_backup_work"
     private const val WORK_UPDATE = "wallet_update_check_work"
+    private const val WORK_CLOUD_SYNC_PERIODIC = "wallet_cloud_sync_periodic"
+    private const val WORK_CLOUD_SYNC_DEBOUNCED = "wallet_cloud_sync_debounced"
 
     fun scheduleCoreJobs(context: Context) {
         val wm = WorkManager.getInstance(context)
@@ -220,5 +254,32 @@ object WalletWorkScheduler {
                 .build()
             wm.enqueueUniquePeriodicWork(WORK_UPDATE, ExistingPeriodicWorkPolicy.UPDATE, req)
         }
+    }
+
+    fun syncCloudSyncSchedule(context: Context, enabled: Boolean, mode: CloudSyncMode) {
+        val wm = WorkManager.getInstance(context)
+        if (!enabled || mode == CloudSyncMode.MANUAL) {
+            wm.cancelUniqueWork(WORK_CLOUD_SYNC_PERIODIC)
+            wm.cancelUniqueWork(WORK_CLOUD_SYNC_DEBOUNCED)
+        } else {
+            val netType = if (mode == CloudSyncMode.ANY_NETWORK) NetworkType.CONNECTED else NetworkType.UNMETERED
+            val constraints = Constraints.Builder().setRequiredNetworkType(netType).build()
+            val req = PeriodicWorkRequestBuilder<CloudSyncWorker>(1, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .build()
+            wm.enqueueUniquePeriodicWork(WORK_CLOUD_SYNC_PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, req)
+        }
+    }
+
+    fun enqueueDebouncedCloudSync(context: Context, mode: CloudSyncMode) {
+        if (mode == CloudSyncMode.MANUAL) return
+        val wm = WorkManager.getInstance(context)
+        val netType = if (mode == CloudSyncMode.ANY_NETWORK) NetworkType.CONNECTED else NetworkType.UNMETERED
+        val constraints = Constraints.Builder().setRequiredNetworkType(netType).build()
+        val req = OneTimeWorkRequestBuilder<CloudSyncWorker>()
+            .setConstraints(constraints)
+            .setInitialDelay(15, TimeUnit.SECONDS)
+            .build()
+        wm.enqueueUniqueWork(WORK_CLOUD_SYNC_DEBOUNCED, ExistingWorkPolicy.REPLACE, req)
     }
 }
