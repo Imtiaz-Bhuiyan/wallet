@@ -8,7 +8,7 @@ adb logcat -c || true
 
 mkdir -p emulator-screenshots
 
-./gradlew :app:connectedGithubDebugAndroidTest :test-bank-notifier:installDebug
+./gradlew :app:connectedGithubAutocaptureDebugAndroidTest :test-bank-notifier:installDebug
 TEST_STATUS=$?
 
 echo "=== ANDROID TEST STATUS: $TEST_STATUS ==="

@@ -2,6 +2,7 @@ package app.imtiaz.wallet.feature.autocapture
 
 import android.content.Intent
 import android.provider.Settings
+import app.imtiaz.wallet.BuildConfig
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -143,57 +144,73 @@ fun AutoCaptureScreen(
 
         // Permission & Status Card
         item {
-            val statusBg = if (permissionGranted) colors.incomeSurface else colors.highlightSurface
-            val statusFg = if (permissionGranted) colors.incomeText else colors.highlightText
-            BentoCard(containerColor = statusBg, borderColor = null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            if (!BuildConfig.AUTO_CAPTURE_ENABLED) {
+                BentoCard(containerColor = colors.infoSurface, borderColor = null) {
                     DotMatrixBadge(
-                        text = when {
-                            permissionGranted && isListenerConnected -> "LISTENER CONNECTED"
-                            permissionGranted -> "ACCESS GRANTED"
-                            else -> "ACCESS REQUIRED"
-                        },
-                        containerColor = statusFg.copy(alpha = 0.16f),
-                        contentColor = statusFg
+                        text = "STANDARD EDITION",
+                        containerColor = colors.infoText.copy(alpha = 0.16f),
+                        contentColor = colors.infoText
                     )
-                    Text("${bankApps.count { it.isEnabled }} apps active", style = MaterialTheme.typography.labelMedium, color = statusFg)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "You are using the Standard edition, which omits Android Notification Access so it installs smoothly without Google Play Protect fraud blocks. You can still test bank messages in Parser Lab below, or install the Auto Capture edition from GitHub Releases anytime — your data stays intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.infoText
+                    )
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (permissionGranted) {
-                        "Wallet only inspects notifications from your approved apps, processes everything locally, and immediately drops OTP & login codes without saving."
-                    } else {
-                        "Grant Android Notification Access so Wallet can locally detect payments from LHV, Swedbank, SEB, Revolut, Wise, or Google Wallet. No SMS, accessibility, or bank logins are ever used."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = statusFg
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    WalletActionButton(
-                        text = if (permissionGranted) "Android Settings" else "Enable Notification Access",
-                        icon = Icons.Outlined.Settings,
-                        containerColor = statusFg,
-                        contentColor = statusBg,
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (capturedItems.isNotEmpty()) {
-                        WalletActionButton(
-                            text = "Clear Log",
-                            containerColor = statusFg.copy(alpha = 0.15f),
-                            contentColor = statusFg,
-                            onClick = onClearHistory,
-                            modifier = Modifier.weight(0.6f)
+            } else {
+                val statusBg = if (permissionGranted) colors.incomeSurface else colors.highlightSurface
+                val statusFg = if (permissionGranted) colors.incomeText else colors.highlightText
+                BentoCard(containerColor = statusBg, borderColor = null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DotMatrixBadge(
+                            text = when {
+                                permissionGranted && isListenerConnected -> "LISTENER CONNECTED"
+                                permissionGranted -> "ACCESS GRANTED"
+                                else -> "ACCESS REQUIRED"
+                            },
+                            containerColor = statusFg.copy(alpha = 0.16f),
+                            contentColor = statusFg
                         )
+                        Text("${bankApps.count { it.isEnabled }} apps active", style = MaterialTheme.typography.labelMedium, color = statusFg)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (permissionGranted) {
+                            "Wallet only inspects notifications from your approved apps, processes everything locally, and immediately drops OTP & login codes without saving."
+                        } else {
+                            "Grant Android Notification Access so Wallet can locally detect payments from LHV, Swedbank, SEB, Revolut, Wise, or Google Wallet. No SMS, accessibility, or bank logins are ever used."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusFg
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WalletActionButton(
+                            text = if (permissionGranted) "Android Settings" else "Enable Notification Access",
+                            icon = Icons.Outlined.Settings,
+                            containerColor = statusFg,
+                            contentColor = statusBg,
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (capturedItems.isNotEmpty()) {
+                            WalletActionButton(
+                                text = "Clear Log",
+                                containerColor = statusFg.copy(alpha = 0.15f),
+                                contentColor = statusFg,
+                                onClick = onClearHistory,
+                                modifier = Modifier.weight(0.6f)
+                            )
+                        }
                     }
                 }
             }

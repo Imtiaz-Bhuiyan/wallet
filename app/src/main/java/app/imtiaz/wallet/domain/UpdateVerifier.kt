@@ -56,13 +56,14 @@ object UpdateVerifier {
         releasesArrayJson: String,
         channel: ReleaseChannel,
         currentVersionCode: Int,
-        deviceSdk: Int = Build.VERSION.SDK_INT
+        deviceSdk: Int = Build.VERSION.SDK_INT,
+        preferredEdition: String = "standard"
     ): ReleaseUpdateInfo? {
         val arr = runCatching { json.parseToJsonElement(releasesArrayJson).jsonArray }.getOrNull()
             ?: return null
 
         val candidates = arr.mapNotNull { el ->
-            parseGitHubReleaseObject(el.jsonObject)
+            parseGitHubReleaseObject(el.jsonObject, preferredEdition)
         }.filter { rel ->
             val channelOk = channel == ReleaseChannel.BETA || !rel.isPrerelease
             channelOk && rel.versionCode > currentVersionCode && deviceSdk >= rel.minAndroidSdk
@@ -70,7 +71,7 @@ object UpdateVerifier {
         return candidates.maxByOrNull { it.versionCode }
     }
 
-    fun parseGitHubReleaseObject(obj: JsonObject): ReleaseUpdateInfo? {
+    fun parseGitHubReleaseObject(obj: JsonObject, preferredEdition: String = "standard"): ReleaseUpdateInfo? {
         if (obj["draft"]?.jsonPrimitive?.booleanOrNull == true) return null
         val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val isPre = obj["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -78,18 +79,24 @@ object UpdateVerifier {
         val publishedAt = obj["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val assets = (obj["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 
-        val apkAsset = assets.firstOrNull { a ->
+        val validApks = assets.filter { a ->
             val name = a["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
             name.endsWith(".apk", ignoreCase = true) && !name.contains("test-bank", ignoreCase = true)
-        } ?: return null
+        }
+        val apkAsset = validApks.firstOrNull { a ->
+            a["name"]?.jsonPrimitive?.contentOrNull.orEmpty().contains(preferredEdition, ignoreCase = true)
+        } ?: validApks.firstOrNull() ?: return null
 
         val apkUrl = apkAsset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return null
         val apkSize = apkAsset["size"]?.jsonPrimitive?.longOrNull ?: 0L
 
-        // Extract versionCode & SHA-256 from release body metadata block if present, or derive from semantic tag
+        // Extract versionCode & edition-specific SHA-256 from release body metadata block
         val versionCode = Regex("(?i)versionCode\\s*[:=]\\s*(\\d+)").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: deriveVersionCodeFromTag(tag)
-        val sha256 = Regex("(?i)sha-?256\\s*[:=]\\s*([a-f0-9]{64})").find(body)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+        val editionSha = Regex("(?i)${Regex.escape(preferredEdition)}[-_ ]*sha-?256\\s*[:=]\\s*([a-f0-9]{64})")
+            .find(body)?.groupValues?.getOrNull(1)?.lowercase()
+        val sha256 = editionSha
+            ?: Regex("(?i)sha-?256\\s*[:=]\\s*([a-f0-9]{64})").find(body)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
         val minSdk = Regex("(?i)minSdk\\s*[:=]\\s*(\\d+)").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 26
 
         return ReleaseUpdateInfo(

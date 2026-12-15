@@ -22,10 +22,12 @@ android {
         jvmTarget = "17"
     }
 
-    flavorDimensions += "distribution"
+    flavorDimensions += listOf("distribution", "edition")
     productFlavors {
         create("github") { dimension = "distribution" }
         create("play") { dimension = "distribution" }
+        create("standard") { dimension = "edition" }
+        create("autocapture") { dimension = "edition" }
     }
 
     buildTypes {

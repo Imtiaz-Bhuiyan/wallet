@@ -25,23 +25,24 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Run Unit, Parser, CSV, Backup & 50k Performance Tests
-        run: ./gradlew :app:testGithubDebugUnitTest --info
+        run: ./gradlew :app:testGithubStandardDebugUnitTest :app:testGithubAutocaptureDebugUnitTest --info
 
       - name: Run Android Lint
-        run: ./gradlew :app:lintGithubDebug
+        run: ./gradlew :app:lintGithubStandardDebug :app:lintGithubAutocaptureDebug
 
-      - name: Build Debug APKs (Wallet + Synthetic Bank Notifier)
-        run: ./gradlew :app:assembleGithubDebug :test-bank-notifier:assembleDebug
+      - name: Build Debug APKs (Standard + AutoCapture + Synthetic Bank Notifier)
+        run: ./gradlew :app:assembleGithubStandardDebug :app:assembleGithubAutocaptureDebug :test-bank-notifier:assembleDebug
 
       - name: Upload Debug APKs & Reports
         uses: actions/upload-artifact@v4
         with:
           name: wallet-debug-build
           path: |
-            app/build/outputs/apk/github/debug/*.apk
+            app/build/outputs/apk/githubStandard/debug/*.apk
+            app/build/outputs/apk/githubAutocapture/debug/*.apk
             test-bank-notifier/build/outputs/apk/debug/*.apk
-            app/build/reports/lint-results-githubDebug.html
-            app/build/reports/tests/testGithubDebugUnitTest/
+            app/build/reports/lint-results-*.html
+            app/build/reports/tests/
 
   emulator-instrumentation:
     name: Emulator UI, Screenshots & Synthetic Notification Capture

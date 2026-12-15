@@ -84,7 +84,7 @@ fun AppUpdatesScreen(
                         Text("INSTALLED VERSION", style = WalletTextStyles.dotBadge, color = colors.textSecondary)
                         Text("v${BuildConfig.VERSION_NAME}", style = WalletTextStyles.mainBalance, color = colors.textPrimary)
                         Text(
-                            "Build ${BuildConfig.VERSION_CODE} • Channel: ${prefs.releaseChannel.label} • ${BuildConfig.DISTRIBUTION_CHANNEL.uppercase()}",
+                            "Build ${BuildConfig.VERSION_CODE} • ${BuildConfig.EDITION_NAME.replaceFirstChar { it.uppercase() }} • ${prefs.releaseChannel.label}",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )

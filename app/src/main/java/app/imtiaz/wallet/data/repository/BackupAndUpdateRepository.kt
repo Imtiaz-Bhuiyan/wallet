@@ -287,7 +287,8 @@ class UpdateRepository(
             UpdateVerifier.selectBestReleaseFromGitHubApi(
                 releasesArrayJson = body,
                 channel = currentPrefs.releaseChannel,
-                currentVersionCode = BuildConfig.VERSION_CODE
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                preferredEdition = BuildConfig.EDITION_NAME
             )
         }
     }

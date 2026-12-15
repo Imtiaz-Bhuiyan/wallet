@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Semantic version tag (e.g. v2.0.0)'
+        description: 'Semantic version tag (e.g. v2.0.2)'
         required: true
-        default: 'v2.0.0'
+        default: 'v2.0.2'
       prerelease:
         description: 'Mark as beta / prerelease'
         required: false
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   release:
-    name: Verify, Sign & Publish Release APK
+    name: Verify, Sign & Publish Standard + AutoCapture APKs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,28 +61,38 @@ jobs:
       - name: Run Unit Tests & Lint Gate
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:testGithubDebugUnitTest :app:lintGithubDebug
+          ./gradlew :app:testGithubStandardDebugUnitTest :app:testGithubAutocaptureDebugUnitTest :app:lintGithubStandardDebug :app:lintGithubAutocaptureDebug
 
-      - name: Assemble Signed Release APK
+      - name: Assemble Signed Standard & AutoCapture Release APKs
         env:
           WALLET_KEYSTORE_PATH: ${{ github.workspace }}/release-keystore.jks
           WALLET_KEYSTORE_PASSWORD: ${{ secrets.WALLET_KEYSTORE_PASSWORD }}
           WALLET_KEY_ALIAS: ${{ secrets.WALLET_KEY_ALIAS }}
           WALLET_KEY_PASSWORD: ${{ secrets.WALLET_KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleGithubRelease \
+          ./gradlew :app:assembleGithubStandardRelease :app:assembleGithubAutocaptureRelease \
             -PwalletVersionName="${{ steps.ver.outputs.version_name }}" \
             -PwalletVersionCode="${{ steps.ver.outputs.version_code }}"
 
-      - name: Generate Checksum & Update Metadata JSON
+      - name: Generate Checksums & Update Metadata JSON
         run: |
           mkdir -p release-dist
-          SRC_APK=$(ls app/build/outputs/apk/github/release/*.apk | head -n 1)
-          APK_NAME="wallet-${{ steps.ver.outputs.tag }}.apk"
-          cp "$SRC_APK" "release-dist/$APK_NAME"
-          SHA=$(sha256sum "release-dist/$APK_NAME" | awk '{print $1}')
-          SIZE=$(stat -c%s "release-dist/$APK_NAME")
-          echo "$SHA  $APK_NAME" > "release-dist/$APK_NAME.sha256"
+          STD_SRC=$(ls app/build/outputs/apk/githubStandard/release/*.apk | head -n 1)
+          AUTO_SRC=$(ls app/build/outputs/apk/githubAutocapture/release/*.apk | head -n 1)
+
+          STD_NAME="wallet-standard-${{ steps.ver.outputs.tag }}.apk"
+          AUTO_NAME="wallet-autocapture-${{ steps.ver.outputs.tag }}.apk"
+
+          cp "$STD_SRC" "release-dist/$STD_NAME"
+          cp "$AUTO_SRC" "release-dist/$AUTO_NAME"
+
+          STD_SHA=$(sha256sum "release-dist/$STD_NAME" | awk '{print $1}')
+          STD_SIZE=$(stat -c%s "release-dist/$STD_NAME")
+          echo "$STD_SHA  $STD_NAME" > "release-dist/$STD_NAME.sha256"
+
+          AUTO_SHA=$(sha256sum "release-dist/$AUTO_NAME" | awk '{print $1}')
+          AUTO_SIZE=$(stat -c%s "release-dist/$AUTO_NAME")
+          echo "$AUTO_SHA  $AUTO_NAME" > "release-dist/$AUTO_NAME.sha256"
 
           cat <<EOF > release-dist/update-metadata.json
           {
@@ -90,10 +100,10 @@ jobs:
             "versionName": "${{ steps.ver.outputs.version_name }}",
             "tagName": "${{ steps.ver.outputs.tag }}",
             "isPrerelease": ${{ steps.ver.outputs.prerelease }},
-            "releaseNotes": "Wallet ${{ steps.ver.outputs.tag }} — Native Jetpack Compose personal finance release.",
-            "apkDownloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/$APK_NAME",
-            "apkSizeBytes": $SIZE,
-            "expectedSha256": "$SHA",
+            "releaseNotes": "Wallet ${{ steps.ver.outputs.tag }} — Standard (seamless sideload) & Auto Capture editions.",
+            "apkDownloadUrl": "https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/$STD_NAME",
+            "apkSizeBytes": $STD_SIZE,
+            "expectedSha256": "$STD_SHA",
             "minAndroidSdk": 26
           }
           EOF
@@ -103,11 +113,17 @@ jobs:
 
           Native offline-first Android personal finance application — completely free forever.
 
+          ### Which APK should I download?
+          - **\`$STD_NAME\` (Recommended for most users):** Seamless direct installation without Google Play Protect notification-listener blocks. Includes all features except automatic bank notification reading.
+          - **\`$AUTO_NAME\` (Power users):** Includes Android \`NotificationListenerService\` for local automatic bank notification capture. Both editions share the same app ID and signing key, so switching preserves all data.
+
           ### Verification Metadata
           - versionCode: ${{ steps.ver.outputs.version_code }}
           - minSdk: 26
-          - SHA-256: $SHA
-          - File: \`$APK_NAME\` ($SIZE bytes)
+          - standard-SHA-256: $STD_SHA
+          - autocapture-SHA-256: $AUTO_SHA
+          - Standard APK: \`$STD_NAME\` ($STD_SIZE bytes)
+          - AutoCapture APK: \`$AUTO_NAME\` ($AUTO_SIZE bytes)
           EOF
 
       - name: Cleanup Keystore from Runner
@@ -122,6 +138,8 @@ jobs:
           body_path: release-dist/RELEASE_NOTES.md
           prerelease: ${{ steps.ver.outputs.prerelease }}
           files: |
-            release-dist/wallet-${{ steps.ver.outputs.tag }}.apk
-            release-dist/wallet-${{ steps.ver.outputs.tag }}.apk.sha256
+            release-dist/wallet-standard-${{ steps.ver.outputs.tag }}.apk
+            release-dist/wallet-standard-${{ steps.ver.outputs.tag }}.apk.sha256
+            release-dist/wallet-autocapture-${{ steps.ver.outputs.tag }}.apk
+            release-dist/wallet-autocapture-${{ steps.ver.outputs.tag }}.apk.sha256
             release-dist/update-metadata.json

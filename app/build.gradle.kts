@@ -36,8 +36,8 @@ android {
         applicationId = customAppId
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("walletVersionCode")?.toString()?.toIntOrNull()) ?: 20001
-        versionName = (project.findProperty("walletVersionName")?.toString()) ?: "2.0.1"
+        versionCode = (project.findProperty("walletVersionCode")?.toString()?.toIntOrNull()) ?: 20002
+        versionName = (project.findProperty("walletVersionName")?.toString()) ?: "2.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -49,7 +49,7 @@ android {
         buildConfigField("String", "LEGACY_APP_ID", "\"app.imtiaz.wallet\"")
     }
 
-    flavorDimensions += "distribution"
+    flavorDimensions += listOf("distribution", "edition")
     productFlavors {
         create("github") {
             dimension = "distribution"
@@ -60,6 +60,16 @@ android {
             dimension = "distribution"
             buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
             buildConfigField("boolean", "USE_GITHUB_UPDATER", "false")
+        }
+        create("standard") {
+            dimension = "edition"
+            buildConfigField("boolean", "AUTO_CAPTURE_ENABLED", "false")
+            buildConfigField("String", "EDITION_NAME", "\"standard\"")
+        }
+        create("autocapture") {
+            dimension = "edition"
+            buildConfigField("boolean", "AUTO_CAPTURE_ENABLED", "true")
+            buildConfigField("String", "EDITION_NAME", "\"autocapture\"")
         }
     }
 

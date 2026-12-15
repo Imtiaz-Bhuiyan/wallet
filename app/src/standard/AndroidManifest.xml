@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- Standard edition omits NotificationListenerService so sideloaded installs never trigger Play Protect fraud blocks -->
+        <service
+            android:name=".service.WalletNotificationListenerService"
+            tools:node="remove" />
+    </application>
+</manifest>
