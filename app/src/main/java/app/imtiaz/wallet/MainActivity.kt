@@ -1,0 +1,698 @@
+package app.imtiaz.wallet
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.paging.compose.collectAsLazyPagingItems
+import app.imtiaz.wallet.core.database.entity.TransactionEntity
+import app.imtiaz.wallet.core.database.entity.TransactionSplitEntity
+import app.imtiaz.wallet.core.designsystem.theme.WalletTheme
+import app.imtiaz.wallet.core.model.TransactionType
+import app.imtiaz.wallet.core.security.WalletCrypto
+import app.imtiaz.wallet.feature.WalletAppViewModel
+import app.imtiaz.wallet.feature.accounts.AccountsScreen
+import app.imtiaz.wallet.feature.activity.ActivityHistoryScreen
+import app.imtiaz.wallet.feature.analytics.AnalyticsScreen
+import app.imtiaz.wallet.feature.autocapture.AutoCaptureScreen
+import app.imtiaz.wallet.feature.backup.BackupRestoreScreen
+import app.imtiaz.wallet.feature.budgets.BudgetsScreen
+import app.imtiaz.wallet.feature.calendar.FinancialCalendarScreen
+import app.imtiaz.wallet.feature.categories.CategoriesAndRulesScreen
+import app.imtiaz.wallet.feature.extras.PersonalisationExtrasScreen
+import app.imtiaz.wallet.feature.extras.ReceiptScannerScreen
+import app.imtiaz.wallet.feature.goals.SavingsGoalsScreen
+import app.imtiaz.wallet.feature.home.HomeDashboardScreen
+import app.imtiaz.wallet.feature.importexport.ImportExportScreen
+import app.imtiaz.wallet.feature.more.MoreHubScreen
+import app.imtiaz.wallet.feature.navigation.*
+import app.imtiaz.wallet.feature.recurring.RecurringScreen
+import app.imtiaz.wallet.feature.settings.AppLockScreen
+import app.imtiaz.wallet.feature.settings.AppearanceScreen
+import app.imtiaz.wallet.feature.settings.SecurityPrivacyScreen
+import app.imtiaz.wallet.feature.settings.SettingsScreen
+import app.imtiaz.wallet.feature.transaction.TransactionEditorSheet
+import app.imtiaz.wallet.feature.updates.AppUpdatesScreen
+import app.imtiaz.wallet.widget.WalletWidgetRefresher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+class MainActivity : FragmentActivity() {
+
+    private val viewModel: WalletAppViewModel by viewModels()
+    private val deepLinkPath = MutableStateFlow<String?>(null)
+    private var lastBackgroundEpochMs: Long = 0L
+    private val isLocked = MutableStateFlow(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        handleDeepLinkIntent(intent)
+
+        lifecycleScope.launch {
+            val p = viewModel.prefsRepo.current()
+            if (p.biometricLockEnabled || p.pinLockEnabled) {
+                isLocked.value = true
+            }
+        }
+
+        lifecycleScope.launch {
+            viewModel.installIntentEvents.collect { installIntent ->
+                runCatching { startActivity(installIntent) }
+            }
+        }
+
+        setContent {
+            val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+            val locked by isLocked.collectAsStateWithLifecycle()
+            val pendingLink by deepLinkPath.collectAsStateWithLifecycle()
+
+            // Dynamically apply FLAG_SECURE for screenshot & recent-app preview protection
+            LaunchedEffect(prefs.screenshotProtection) {
+                if (prefs.screenshotProtection) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            WalletTheme(
+                themeMode = prefs.themeMode,
+                accentPreset = prefs.accentPreset,
+                customAccentHex = prefs.customAccentHex,
+                dynamicColors = prefs.dynamicColors,
+                densityMode = prefs.densityMode,
+                animationIntensity = prefs.animationIntensity,
+                hapticsEnabled = prefs.hapticsEnabled,
+                hideAmounts = prefs.privacyHideBalances
+            ) {
+                if (locked && (prefs.biometricLockEnabled || prefs.pinLockEnabled)) {
+                    AppLockScreen(
+                        biometricEnabled = prefs.biometricLockEnabled,
+                        pinEnabled = prefs.pinLockEnabled,
+                        onVerifyPin = { pin -> WalletCrypto.verifyPin(pin, prefs.pinHash, prefs.pinSalt) },
+                        onRequestBiometric = { promptBiometricUnlock() },
+                        onUnlocked = { isLocked.value = false }
+                    )
+                } else {
+                    WalletRootApp(
+                        viewModel = viewModel,
+                        pendingDeepLink = pendingLink,
+                        onConsumeDeepLink = { deepLinkPath.value = null }
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        lastBackgroundEpochMs = System.currentTimeMillis()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch {
+            val p = viewModel.prefsRepo.current()
+            if ((p.biometricLockEnabled || p.pinLockEnabled) && lastBackgroundEpochMs > 0L) {
+                val elapsedMs = System.currentTimeMillis() - lastBackgroundEpochMs
+                if (elapsedMs >= p.autoLockMinutes * 60_000L) {
+                    isLocked.value = true
+                }
+            }
+        }
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "wallet" && data.host == "open") {
+            deepLinkPath.value = data.path?.trimStart('/')
+        }
+    }
+
+    private fun promptBiometricUnlock() {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    isLocked.value = false
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock Wallet")
+            .setSubtitle("Authenticate to access your local financial ledger")
+            .setNegativeButtonText("Use PIN")
+            .build()
+        runCatching { prompt.authenticate(info) }
+    }
+}
+
+@Composable
+private fun WalletRootApp(
+    viewModel: WalletAppViewModel,
+    pendingDeepLink: String?,
+    onConsumeDeepLink: () -> Unit
+) {
+    val navController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val activeAccounts by viewModel.activeAccounts.collectAsStateWithLifecycle()
+    val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val analyticsTxs by viewModel.analyticsTransactions.collectAsStateWithLifecycle()
+    val recentTxs by viewModel.recentTransactions.collectAsStateWithLifecycle()
+    val recentMerchants by viewModel.recentMerchants.collectAsStateWithLifecycle()
+    val budgetStatuses by viewModel.budgetStatuses.collectAsStateWithLifecycle()
+    val goalProgressList by viewModel.goalProgressList.collectAsStateWithLifecycle()
+    val recurringRules by viewModel.recurringRules.collectAsStateWithLifecycle()
+    val categorisationRules by viewModel.categorisationRules.collectAsStateWithLifecycle()
+    val ruleSuggestions by viewModel.ruleSuggestions.collectAsStateWithLifecycle()
+    val bankApps by viewModel.bankApps.collectAsStateWithLifecycle()
+    val capturedItems by viewModel.capturedNotifications.collectAsStateWithLifecycle()
+    val pendingCapturesCount by viewModel.pendingCapturesCount.collectAsStateWithLifecycle()
+    val templates by viewModel.templates.collectAsStateWithLifecycle()
+    val debts by viewModel.debts.collectAsStateWithLifecycle()
+    val reimbursables by viewModel.reimbursables.collectAsStateWithLifecycle()
+    val importBatches by viewModel.importBatches.collectAsStateWithLifecycle()
+    val backups by viewModel.backups.collectAsStateWithLifecycle()
+    val exchangeRates by viewModel.exchangeRates.collectAsStateWithLifecycle()
+    val activityFilter by viewModel.activityFilter.collectAsStateWithLifecycle()
+    val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
+    val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
+    val pagedTransactions = viewModel.pagedTransactions.collectAsLazyPagingItems()
+
+    // Transaction Editor Sheet state
+    var showEditorSheet by remember { mutableStateOf(false) }
+    var editorInitialType by remember { mutableStateOf(TransactionType.EXPENSE) }
+    var editingTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var editingSplits by remember { mutableStateOf<List<TransactionSplitEntity>>(emptyList()) }
+    var prefillDate by remember { mutableStateOf<LocalDate?>(null) }
+    var prefillMerchant by remember { mutableStateOf<String?>(null) }
+    var prefillAmountMinor by remember { mutableStateOf<Long?>(null) }
+    var prefillReceiptPath by remember { mutableStateOf<String?>(null) }
+    var showQuickActionsSheet by remember { mutableStateOf(false) }
+
+    fun openNewTransaction(
+        type: TransactionType = TransactionType.EXPENSE,
+        date: LocalDate? = null,
+        merchant: String? = null,
+        amountMinor: Long? = null,
+        receiptPath: String? = null
+    ) {
+        editingTx = null
+        editingSplits = emptyList()
+        editorInitialType = type
+        prefillDate = date
+        prefillMerchant = merchant
+        prefillAmountMinor = amountMinor
+        prefillReceiptPath = receiptPath
+        showEditorSheet = true
+    }
+
+    fun openEditTransaction(tx: TransactionEntity) {
+        scope.launch {
+            editingSplits = viewModel.walletRepo.getSplitsForTransaction(tx.id)
+            editingTx = tx
+            prefillDate = null
+            prefillMerchant = null
+            prefillAmountMinor = null
+            prefillReceiptPath = null
+            showEditorSheet = true
+        }
+    }
+
+    fun navigateTop(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    // Handle deep links from Glance Widgets & Notifications
+    LaunchedEffect(pendingDeepLink) {
+        when (pendingDeepLink) {
+            "add_expense" -> openNewTransaction(TransactionType.EXPENSE)
+            "add_income" -> openNewTransaction(TransactionType.INCOME)
+            "autocapture" -> navController.navigate(WalletRoutes.AUTO_CAPTURE)
+            "budgets" -> navController.navigate(WalletRoutes.BUDGETS)
+            "goals" -> navController.navigate(WalletRoutes.GOALS)
+            "recurring" -> navController.navigate(WalletRoutes.RECURRING)
+            "updates" -> navController.navigate(WalletRoutes.UPDATES)
+            "home" -> navigateTop(WalletRoutes.HOME)
+        }
+        if (pendingDeepLink != null) onConsumeDeepLink()
+    }
+
+    // Snackbar with Undo handler
+    LaunchedEffect(Unit) {
+        viewModel.snackbarEvents.collect { evt ->
+            val result = snackbarHostState.showSnackbar(
+                message = evt.message,
+                actionLabel = evt.undoLabel,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                evt.onUndo?.invoke()
+            }
+        }
+    }
+
+    val isTabletOrLandscape = LocalConfiguration.current.screenWidthDp >= 600
+    val showTopLevelNav = currentRoute in WalletRoutes.topLevel
+
+    Scaffold(
+        containerColor = WalletTheme.colors.bgPrimary,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = if (showTopLevelNav && !isTabletOrLandscape) 86.dp else 16.dp)
+            )
+        }
+    ) { innerPadding ->
+        Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (isTabletOrLandscape) {
+                WalletAdaptiveNavRail(
+                    currentRoute = currentRoute,
+                    pendingCapturesCount = pendingCapturesCount,
+                    onSelectRoute = { navigateTop(it) },
+                    onQuickAddClick = { openNewTransaction(TransactionType.EXPENSE) },
+                    onQuickAddLongPress = { showQuickActionsSheet = true }
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                NavHost(
+                    navController = navController,
+                    startDestination = WalletRoutes.HOME,
+                    enterTransition = { fadeIn() },
+                    exitTransition = { fadeOut() }
+                ) {
+                    composable(WalletRoutes.HOME) {
+                        HomeDashboardScreen(
+                            state = homeState,
+                            onTogglePrivacy = {
+                                scope.launch {
+                                    viewModel.prefsRepo.togglePrivacyHideBalances()
+                                    WalletWidgetRefresher.refreshAll(viewModel.getApplication())
+                                }
+                            },
+                            onOpenInbox = { navController.navigate(WalletRoutes.AUTO_CAPTURE) },
+                            onOpenSettings = { navController.navigate(WalletRoutes.SETTINGS) },
+                            onQuickAction = { openNewTransaction(it) },
+                            onOpenBudgets = { navController.navigate(WalletRoutes.BUDGETS) },
+                            onOpenActivity = { navigateTop(WalletRoutes.ACTIVITY) },
+                            onEditTransaction = { openEditTransaction(it) },
+                            onUpdateDashboardOrder = { scope.launch { viewModel.prefsRepo.setDashboardOrder(it) } },
+                            onUpdateHiddenSections = { scope.launch { viewModel.prefsRepo.setHiddenDashboardSections(it) } },
+                            onUpdateDensity = { scope.launch { viewModel.prefsRepo.setDensityMode(it) } },
+                            onSetDefaultAccount = { scope.launch { viewModel.prefsRepo.setDefaultAccountId(it) } },
+                            onTogglePinAccount = { ab -> viewModel.saveAccount(ab.account.copy(isPinned = !ab.account.isPinned)) }
+                        )
+                    }
+
+                    composable(WalletRoutes.ACTIVITY) {
+                        ActivityHistoryScreen(
+                            pagingItems = pagedTransactions,
+                            filter = activityFilter,
+                            accounts = allAccounts.map { it.account },
+                            categories = categories,
+                            prefs = prefs,
+                            onFilterChange = viewModel::updateActivityFilter,
+                            onEditTransaction = { openEditTransaction(it) },
+                            onDeleteTransaction = viewModel::deleteTransaction,
+                            onBulkChangeCategory = viewModel::bulkCategory,
+                            onBulkChangeAccount = viewModel::bulkAccount,
+                            onBulkDelete = viewModel::bulkDelete
+                        )
+                    }
+
+                    composable(WalletRoutes.ANALYTICS) {
+                        AnalyticsScreen(
+                            transactions = analyticsTxs,
+                            accounts = activeAccounts,
+                            categories = categories,
+                            budgets = budgetStatuses,
+                            recurringRules = recurringRules,
+                            prefs = prefs,
+                            onCategoryTap = { catId ->
+                                viewModel.updateActivityFilter(activityFilter.copy(categoryId = catId))
+                                navigateTop(WalletRoutes.ACTIVITY)
+                            }
+                        )
+                    }
+
+                    composable(WalletRoutes.MORE) {
+                        MoreHubScreen(
+                            pendingCapturesCount = pendingCapturesCount,
+                            onNavigate = { navController.navigate(it) }
+                        )
+                    }
+
+                    composable(WalletRoutes.ACCOUNTS) {
+                        AccountsScreen(
+                            accounts = allAccounts,
+                            exchangeRates = exchangeRates,
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSaveAccount = viewModel::saveAccount,
+                            onDeleteAccount = viewModel::deleteAccount,
+                            onReconcile = viewModel::reconcileAccount,
+                            onOpenTransfer = { openNewTransaction(TransactionType.TRANSFER) },
+                            onRefreshRates = viewModel::refreshExchangeRates
+                        )
+                    }
+
+                    composable(WalletRoutes.CATEGORIES) {
+                        CategoriesAndRulesScreen(
+                            categories = categories,
+                            rules = categorisationRules,
+                            suggestions = ruleSuggestions,
+                            accounts = allAccounts.map { it.account },
+                            onBack = { navController.popBackStack() },
+                            onSaveCategory = viewModel::saveCategory,
+                            onDeleteCategory = viewModel::deleteCategory,
+                            onSaveRule = viewModel::saveCategorisationRule,
+                            onDeleteRule = viewModel::deleteCategorisationRule,
+                            onDismissSuggestion = viewModel::dismissRuleSuggestion
+                        )
+                    }
+
+                    composable(WalletRoutes.AUTO_CAPTURE) {
+                        AutoCaptureScreen(
+                            bankApps = bankApps,
+                            capturedItems = capturedItems,
+                            accounts = activeAccounts.map { it.account },
+                            categories = categories,
+                            rules = categorisationRules,
+                            recentTransactions = recentTxs,
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onUpsertBankApp = viewModel::upsertBankApp,
+                            onRemoveBankApp = viewModel::removeBankApp,
+                            onApprove = viewModel::approveCapture,
+                            onBulkApprove = viewModel::bulkApproveCaptures,
+                            onReject = viewModel::rejectCapture,
+                            onUndoAutoAdded = viewModel::undoAutoCapture,
+                            onCreateRuleFromCapture = viewModel::createRuleFromCapture,
+                            onLinkToExisting = viewModel::linkCaptureToExisting,
+                            onClearHistory = viewModel::clearCaptureHistory
+                        )
+                    }
+
+                    composable(WalletRoutes.BUDGETS) {
+                        BudgetsScreen(
+                            statuses = budgetStatuses,
+                            categories = categories,
+                            accounts = activeAccounts.map { it.account },
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSaveBudget = viewModel::saveBudget,
+                            onDeleteBudget = viewModel::deleteBudget
+                        )
+                    }
+
+                    composable(WalletRoutes.GOALS) {
+                        SavingsGoalsScreen(
+                            goals = goalProgressList,
+                            accounts = activeAccounts.map { it.account },
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSaveGoal = viewModel::saveGoal,
+                            onDeleteGoal = viewModel::deleteGoal,
+                            onContribute = viewModel::contributeGoal
+                        )
+                    }
+
+                    composable(WalletRoutes.RECURRING) {
+                        RecurringScreen(
+                            rules = recurringRules,
+                            accounts = activeAccounts.map { it.account },
+                            categories = categories,
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSaveRule = viewModel::saveRecurringRule,
+                            onDeleteRule = viewModel::deleteRecurringRule,
+                            onSkipNext = viewModel::skipNextRecurring,
+                            onProcessDueNow = viewModel::processDueRecurringNow
+                        )
+                    }
+
+                    composable(WalletRoutes.CALENDAR) {
+                        FinancialCalendarScreen(
+                            transactions = analyticsTxs,
+                            recurringRules = recurringRules,
+                            accounts = allAccounts.map { it.account },
+                            categories = categories,
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onAddOnDate = { d -> openNewTransaction(TransactionType.EXPENSE, date = d) },
+                            onEditTransaction = { openEditTransaction(it) }
+                        )
+                    }
+
+                    composable(WalletRoutes.IMPORT_EXPORT) {
+                        ImportExportScreen(
+                            accounts = allAccounts.map { it.account },
+                            categories = categories,
+                            allTransactions = analyticsTxs,
+                            importBatches = importBatches,
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onCommitCsvImport = viewModel::commitCsvImport,
+                            onUndoBatch = viewModel::undoImportBatch,
+                            onImportJsonBytes = viewModel::importJsonBytes,
+                            onExportCsv = viewModel::exportCsvToUri,
+                            onExportJson = viewModel::exportJsonToUri,
+                            onExportPdf = viewModel::exportPdfToUri
+                        )
+                    }
+
+                    composable(WalletRoutes.BACKUPS) {
+                        BackupRestoreScreen(
+                            backups = backups,
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onCreateBackup = viewModel::createBackup,
+                            onInspectBackupBytes = { bytes, pass -> viewModel.backupRepo.inspectBackupBytes(bytes, pass) },
+                            onRestoreBackup = viewModel::restoreBackup,
+                            onSetSchedule = viewModel::setBackupSchedule,
+                            onSetFolderUri = { scope.launch { viewModel.prefsRepo.setBackupFolderUri(it) } },
+                            onSetRetention = { scope.launch { viewModel.prefsRepo.setBackupRetention(it) } }
+                        )
+                    }
+
+                    composable(WalletRoutes.RECEIPT_SCANNER) {
+                        ReceiptScannerScreen(
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onUseReviewedReceipt = { merch, amt, date, path ->
+                                navController.popBackStack()
+                                openNewTransaction(
+                                    type = TransactionType.EXPENSE,
+                                    date = date,
+                                    merchant = merch,
+                                    amountMinor = amt,
+                                    receiptPath = path
+                                )
+                            }
+                        )
+                    }
+
+                    composable(WalletRoutes.EXTRAS) {
+                        PersonalisationExtrasScreen(
+                            transactions = analyticsTxs,
+                            reimbursables = reimbursables,
+                            debts = debts,
+                            templates = templates,
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSaveDebt = viewModel::saveDebt,
+                            onDeleteDebt = viewModel::deleteDebt,
+                            onToggleReimbursed = viewModel::toggleReimbursed,
+                            onDeleteTemplate = viewModel::deleteTemplate
+                        )
+                    }
+
+                    composable(WalletRoutes.APPEARANCE) {
+                        AppearanceScreen(
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSetThemeMode = { scope.launch { viewModel.prefsRepo.setThemeMode(it); WalletWidgetRefresher.refreshAll(viewModel.getApplication()) } },
+                            onSetAccent = { scope.launch { viewModel.prefsRepo.setAccentPreset(it); WalletWidgetRefresher.refreshAll(viewModel.getApplication()) } },
+                            onSetDynamicColors = { scope.launch { viewModel.prefsRepo.setDynamicColors(it) } },
+                            onSetDensity = { scope.launch { viewModel.prefsRepo.setDensityMode(it) } },
+                            onSetAppIcon = { scope.launch { viewModel.prefsRepo.setAppIcon(it) } },
+                            onSetAnimation = { scope.launch { viewModel.prefsRepo.setAnimationIntensity(it) } },
+                            onSetHaptics = { scope.launch { viewModel.prefsRepo.setHapticsEnabled(it) } }
+                        )
+                    }
+
+                    composable(WalletRoutes.SETTINGS) {
+                        SettingsScreen(
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSetName = { scope.launch { viewModel.prefsRepo.setUserName(it) } },
+                            onSetGreeting = { scope.launch { viewModel.prefsRepo.setGreeting(it) } },
+                            onSetCurrency = { scope.launch { viewModel.prefsRepo.setDefaultCurrency(it) } },
+                            onSetSymbolPos = { scope.launch { viewModel.prefsRepo.setCurrencySymbolPosition(it) } },
+                            onSetDecimalSep = { scope.launch { viewModel.prefsRepo.setDecimalSeparator(it) } },
+                            onSetUse24h = { scope.launch { viewModel.prefsRepo.setUse24Hour(it) } },
+                            onSetWeekStartsMonday = { scope.launch { viewModel.prefsRepo.setWeekStartsMonday(it) } },
+                            onSetFinMonthStart = { scope.launch { viewModel.prefsRepo.setFinancialMonthStart(it) } },
+                            onSetSalaryDay = { scope.launch { viewModel.prefsRepo.setSalaryDay(it) } },
+                            onSetOnlineRates = { scope.launch { viewModel.prefsRepo.setOnlineExchangeRatesEnabled(it) } },
+                            onOpenUpdates = { navController.navigate(WalletRoutes.UPDATES) },
+                            onOpenPrivacy = { navController.navigate(WalletRoutes.PRIVACY) }
+                        )
+                    }
+
+                    composable(WalletRoutes.PRIVACY) {
+                        SecurityPrivacyScreen(
+                            prefs = prefs,
+                            onBack = { navController.popBackStack() },
+                            onSetBiometric = { scope.launch { viewModel.prefsRepo.setBiometricLock(it) } },
+                            onSetPin = { h, s -> scope.launch { viewModel.prefsRepo.setPin(h, s) } },
+                            onClearPin = { scope.launch { viewModel.prefsRepo.clearPin() } },
+                            onSetAutoLockMinutes = { scope.launch { viewModel.prefsRepo.setAutoLockMinutes(it) } },
+                            onSetHideBalances = { scope.launch { viewModel.prefsRepo.setPrivacyHideBalances(it); WalletWidgetRefresher.refreshAll(viewModel.getApplication()) } },
+                            onSetHideWidgetAmounts = { scope.launch { viewModel.prefsRepo.setHideWidgetAmounts(it); WalletWidgetRefresher.refreshAll(viewModel.getApplication()) } },
+                            onSetScreenshotProtection = { scope.launch { viewModel.prefsRepo.setScreenshotProtection(it) } },
+                            onSetPrivateNotifications = { scope.launch { viewModel.prefsRepo.setPrivateNotifications(it) } }
+                        )
+                    }
+
+                    composable(WalletRoutes.UPDATES) {
+                        AppUpdatesScreen(
+                            prefs = prefs,
+                            uiState = updatesState,
+                            onBack = { navController.popBackStack() },
+                            onCheckNow = { viewModel.checkForUpdates(silent = false) },
+                            onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+                            onSkipVersion = { code -> scope.launch { viewModel.prefsRepo.setSkippedVersionCode(code) } },
+                            onRemindLater = { scope.launch { viewModel.prefsRepo.setRemindLaterUntil(System.currentTimeMillis() + 3L * 24 * 60 * 60 * 1000L) } },
+                            onSetAutoCheck = { scope.launch { viewModel.prefsRepo.setAutoCheckUpdates(it) } },
+                            onSetInterval = { interval -> viewModel.syncUpdateSchedule(interval, prefs.allowMobileDataUpdate) },
+                            onSetCheckOnOpen = { scope.launch { viewModel.prefsRepo.setCheckUpdatesOnOpen(it) } },
+                            onSetAutoDownloadWifi = { scope.launch { viewModel.prefsRepo.setAutoDownloadWifi(it) } },
+                            onSetAllowMobileData = { scope.launch { viewModel.prefsRepo.setAllowMobileDataUpdate(it) } },
+                            onSetNotifyOnUpdate = { scope.launch { viewModel.prefsRepo.setNotifyOnUpdate(it) } },
+                            onSetReleaseChannel = { scope.launch { viewModel.prefsRepo.setReleaseChannel(it) } }
+                        )
+                    }
+                }
+
+                if (!isTabletOrLandscape && showTopLevelNav) {
+                    WalletFloatingBottomBar(
+                        currentRoute = currentRoute,
+                        pendingCapturesCount = pendingCapturesCount,
+                        onSelectRoute = { navigateTop(it) },
+                        onQuickAddClick = { openNewTransaction(TransactionType.EXPENSE) },
+                        onQuickAddLongPress = { showQuickActionsSheet = true },
+                        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showQuickActionsSheet) {
+        QuickAddActionsSheet(
+            onAction = { action ->
+                when (action) {
+                    QuickAddAction.EXPENSE -> openNewTransaction(TransactionType.EXPENSE)
+                    QuickAddAction.INCOME -> openNewTransaction(TransactionType.INCOME)
+                    QuickAddAction.TRANSFER -> openNewTransaction(TransactionType.TRANSFER)
+                    QuickAddAction.REVIEW_CAPTURED -> navController.navigate(WalletRoutes.AUTO_CAPTURE)
+                    QuickAddAction.SCAN_RECEIPT -> navController.navigate(WalletRoutes.RECEIPT_SCANNER)
+                }
+            },
+            onDismiss = { showQuickActionsSheet = false }
+        )
+    }
+
+    if (showEditorSheet) {
+        TransactionEditorSheet(
+            initialType = editorInitialType,
+            editingTransaction = editingTx,
+            initialSplits = editingSplits,
+            prefillDate = prefillDate,
+            prefillMerchant = prefillMerchant,
+            prefillAmountMinor = prefillAmountMinor,
+            prefillReceiptPath = prefillReceiptPath,
+            accounts = activeAccounts,
+            categories = categories,
+            templates = templates,
+            recentMerchants = recentMerchants,
+            prefs = prefs,
+            onSuggestCategory = { merch, amt, type, accId ->
+                viewModel.walletRepo.suggestCategoryFor(merch, "", amt, type, accId, null)
+            },
+            onOpenReceiptScanner = {
+                showEditorSheet = false
+                navController.navigate(WalletRoutes.RECEIPT_SCANNER)
+            },
+            onSave = viewModel::saveTransaction,
+            onDuplicate = viewModel::duplicateTransaction,
+            onDelete = viewModel::deleteTransaction,
+            onDismiss = { showEditorSheet = false }
+        )
+    }
+
+    if (showWhatsNew) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissWhatsNew,
+            containerColor = WalletTheme.colors.card,
+            title = { Text("What's New in Wallet ${BuildConfig.VERSION_NAME}", color = WalletTheme.colors.textPrimary) },
+            text = {
+                Text(
+                    "Your database and settings were upgraded safely. Enjoy native Jetpack Compose performance, local Auto Capture, Glance widgets, and encrypted backups — free forever.",
+                    color = WalletTheme.colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissWhatsNew) {
+                    Text("Got it", color = WalletTheme.colors.accent)
+                }
+            }
+        )
+    }
+}

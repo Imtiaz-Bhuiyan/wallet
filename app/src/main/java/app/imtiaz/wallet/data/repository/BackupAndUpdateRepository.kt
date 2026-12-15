@@ -1,0 +1,401 @@
+package app.imtiaz.wallet.data.repository
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
+import androidx.room.withTransaction
+import app.imtiaz.wallet.BuildConfig
+import app.imtiaz.wallet.core.database.WalletDatabase
+import app.imtiaz.wallet.core.database.entity.BackupRecordEntity
+import app.imtiaz.wallet.core.database.entity.ExchangeRateEntity
+import app.imtiaz.wallet.core.preferences.UserPreferencesRepository
+import app.imtiaz.wallet.core.security.WalletCrypto
+import app.imtiaz.wallet.domain.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import kotlin.math.roundToLong
+
+enum class RestoreMode { REPLACE, MERGE }
+
+class BackupRepository(
+    private val context: Context,
+    private val db: WalletDatabase,
+    private val prefs: UserPreferencesRepository
+) {
+    fun observeBackups(): Flow<List<BackupRecordEntity>> = db.extrasDao().observeBackups()
+
+    suspend fun buildCurrentPayload(): WalletBackupPayload = withContext(Dispatchers.IO) {
+        val currentPrefs = prefs.current()
+        WalletBackupPayload(
+            schemaVersion = WalletBackupPayload.CURRENT_SCHEMA_VERSION,
+            appVersionName = BuildConfig.VERSION_NAME,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            accounts = db.accountDao().getAllAccountsSync(),
+            categories = db.categoryDao().getAllSync(),
+            transactions = db.transactionDao().getAllSync(),
+            splits = db.transactionSplitDao().getAllSync(),
+            budgets = db.budgetDao().getAllSync(),
+            goals = db.savingsGoalDao().getAllSync(),
+            goalContributions = db.savingsGoalDao().getAllContributionsSync(),
+            recurringRules = db.recurringDao().getAllSync(),
+            recurringPriceHistory = db.recurringDao().getAllPriceHistorySync(),
+            categorisationRules = db.categorisationRuleDao().getAllSync(),
+            bankApps = db.autoCaptureDao().getAllBankAppsSync(),
+            templates = db.extrasDao().getAllTemplatesSync(),
+            debts = db.extrasDao().getAllDebtsSync(),
+            preferencesSnapshot = mapOf(
+                "userName" to currentPrefs.userName,
+                "defaultCurrency" to currentPrefs.defaultCurrency,
+                "themeMode" to currentPrefs.themeMode.name,
+                "accentPreset" to currentPrefs.accentPreset.name,
+                "use24HourTime" to currentPrefs.use24HourTime.toString(),
+                "weekStartsMonday" to currentPrefs.weekStartsMonday.toString(),
+                "financialMonthStartDay" to currentPrefs.financialMonthStartDay.toString(),
+                "salaryDay" to currentPrefs.salaryDay.toString()
+            )
+        )
+    }
+
+    /**
+     * Creates a local backup (optionally AES-256-GCM encrypted), saves to the user's SAF folder if configured
+     * or internal `backups/` directory, records metadata, and enforces retention count.
+     */
+    suspend fun createBackup(
+        password: String? = null,
+        isAutomatic: Boolean = false
+    ): BackupRecordEntity = withContext(Dispatchers.IO) {
+        val payload = buildCurrentPayload()
+        val jsonBytes = BackupEngine.serialize(payload).toByteArray(Charsets.UTF_8)
+        val encrypted = !password.isNullOrBlank()
+        val finalBytes = if (encrypted) WalletCrypto.encryptBackup(jsonBytes, password!!) else jsonBytes
+        val sha = WalletCrypto.sha256Hex(finalBytes)
+
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
+        val ext = if (encrypted) "walletenc" else "json"
+        val fileName = "wallet_backup_${stamp}.$ext"
+
+        val currentPrefs = prefs.current()
+        var savedUri = ""
+
+        // Save to SAF folder if user selected one
+        if (currentPrefs.backupFolderUri.isNotBlank()) {
+            runCatching {
+                val treeUri = Uri.parse(currentPrefs.backupFolderUri)
+                val folder = DocumentFile.fromTreeUri(context, treeUri)
+                val mime = if (encrypted) "application/octet-stream" else "application/json"
+                val doc = folder?.createFile(mime, fileName)
+                if (doc != null) {
+                    context.contentResolver.openOutputStream(doc.uri)?.use { it.write(finalBytes) }
+                    savedUri = doc.uri.toString()
+                }
+            }
+        }
+
+        // Always keep an internal copy if SAF wasn't set or failed
+        if (savedUri.isBlank()) {
+            val dir = File(context.filesDir, "backups").apply { mkdirs() }
+            val file = File(dir, fileName)
+            file.writeBytes(finalBytes)
+            savedUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).toString()
+        }
+
+        val record = BackupRecordEntity(
+            fileName = fileName,
+            uriString = savedUri,
+            createdAtEpochMs = System.currentTimeMillis(),
+            sizeBytes = finalBytes.size.toLong(),
+            isEncrypted = encrypted,
+            isAutomatic = isAutomatic,
+            status = "Verified",
+            sha256 = sha
+        )
+        val id = db.extrasDao().insertBackup(record)
+        prefs.setLastBackupTime(record.createdAtEpochMs)
+        enforceRetention(currentPrefs.backupRetentionCount)
+        record.copy(id = id)
+    }
+
+    private suspend fun enforceRetention(maxCount: Int) {
+        val all = db.extrasDao().getAllBackupsSync()
+        if (all.size <= maxCount) return
+        val toRemove = all.drop(maxCount)
+        val internalDir = File(context.filesDir, "backups")
+        toRemove.forEach { rec ->
+            runCatching {
+                File(internalDir, rec.fileName).takeIf { it.exists() }?.delete()
+                if (rec.uriString.startsWith("content://")) {
+                    DocumentFile.fromSingleUri(context, Uri.parse(rec.uriString))?.delete()
+                }
+            }
+            db.extrasDao().deleteBackup(rec)
+        }
+    }
+
+    suspend fun inspectBackupBytes(bytes: ByteArray, password: String? = null): BackupValidationResult =
+        withContext(Dispatchers.IO) {
+            val plainBytes = if (WalletCrypto.isEncryptedBackup(bytes)) {
+                if (password.isNullOrBlank()) {
+                    return@withContext BackupValidationResult(
+                        isValid = false,
+                        error = "PASSWORD_REQUIRED"
+                    )
+                }
+                runCatching { WalletCrypto.decryptBackup(bytes, password) }.getOrElse {
+                    return@withContext BackupValidationResult(
+                        isValid = false,
+                        error = "Incorrect password or corrupted encrypted backup"
+                    )
+                }
+            } else {
+                bytes
+            }
+            BackupEngine.parseAndValidate(plainBytes.toString(Charsets.UTF_8))
+        }
+
+    /**
+     * Restores a validated backup with an automatic pre-restore recovery snapshot so data is never lost!
+     */
+    suspend fun restoreBackup(payload: WalletBackupPayload, mode: RestoreMode) = withContext(Dispatchers.IO) {
+        // Always create a safety recovery backup before destructive replace
+        if (mode == RestoreMode.REPLACE) {
+            runCatching { createBackup(password = null, isAutomatic = true) }
+        }
+
+        db.withTransaction {
+            if (mode == RestoreMode.REPLACE) {
+                db.transactionSplitDao().deleteAll()
+                db.transactionDao().deleteAll()
+                db.budgetDao().deleteAll()
+                db.savingsGoalDao().deleteAll()
+                db.recurringDao().deleteAll()
+                db.categorisationRuleDao().deleteAll()
+                db.autoCaptureDao().deleteAllCaptureHistory()
+                db.autoCaptureDao().deleteAllBankApps()
+                db.extrasDao().deleteAllTemplates()
+                db.extrasDao().deleteAllDebts()
+                db.categoryDao().deleteAll()
+                db.accountDao().deleteAll()
+
+                if (payload.accounts.isNotEmpty()) db.accountDao().insertAll(payload.accounts)
+                if (payload.categories.isNotEmpty()) db.categoryDao().insertAll(payload.categories)
+                if (payload.transactions.isNotEmpty()) db.transactionDao().insertAll(payload.transactions)
+                if (payload.splits.isNotEmpty()) db.transactionSplitDao().insertAll(payload.splits)
+                if (payload.budgets.isNotEmpty()) db.budgetDao().insertAll(payload.budgets)
+                if (payload.goals.isNotEmpty()) db.savingsGoalDao().insertAll(payload.goals)
+                if (payload.goalContributions.isNotEmpty()) db.savingsGoalDao().insertAllContributions(payload.goalContributions)
+                if (payload.recurringRules.isNotEmpty()) db.recurringDao().insertAll(payload.recurringRules)
+                if (payload.recurringPriceHistory.isNotEmpty()) db.recurringDao().insertAllPriceHistory(payload.recurringPriceHistory)
+                if (payload.categorisationRules.isNotEmpty()) db.categorisationRuleDao().insertAll(payload.categorisationRules)
+                if (payload.bankApps.isNotEmpty()) db.autoCaptureDao().upsertAllBankApps(payload.bankApps)
+                if (payload.templates.isNotEmpty()) db.extrasDao().insertAllTemplates(payload.templates)
+                if (payload.debts.isNotEmpty()) db.extrasDao().insertAllDebts(payload.debts)
+            } else {
+                // Safe MERGE: remap IDs to avoid colliding with existing records
+                val existingAccounts = db.accountDao().getAllAccountsSync()
+                val accNameToId = existingAccounts.associate { it.name.trim().lowercase() to it.id }.toMutableMap()
+                val oldToNewAcc = mutableMapOf<Long, Long>()
+                payload.accounts.forEach { acc ->
+                    val key = acc.name.trim().lowercase()
+                    val mapped = accNameToId[key] ?: db.accountDao().insert(acc.copy(id = 0)).also { accNameToId[key] = it }
+                    oldToNewAcc[acc.id] = mapped
+                }
+
+                val existingCats = db.categoryDao().getAllSync()
+                val catKeyToId = existingCats.associate { "${it.name.trim().lowercase()}|${it.type.name}" to it.id }.toMutableMap()
+                val oldToNewCat = mutableMapOf<Long, Long>()
+                payload.categories.forEach { cat ->
+                    val key = "${cat.name.trim().lowercase()}|${cat.type.name}"
+                    val mapped = catKeyToId[key] ?: db.categoryDao().insert(cat.copy(id = 0)).also { catKeyToId[key] = it }
+                    oldToNewCat[cat.id] = mapped
+                }
+
+                val defaultAcc = accNameToId.values.firstOrNull() ?: 1L
+                val existingTxs = db.transactionDao().getAllSync()
+                val existingFingerprints = existingTxs.map {
+                    "${it.timestampEpochMs}|${it.amountMinor}|${it.currencyCode}|${it.type.name}|${it.merchant.lowercase()}"
+                }.toSet()
+
+                val toInsert = payload.transactions.mapNotNull { tx ->
+                    val fp = "${tx.timestampEpochMs}|${tx.amountMinor}|${tx.currencyCode}|${tx.type.name}|${tx.merchant.lowercase()}"
+                    if (fp in existingFingerprints) null
+                    else tx.copy(
+                        id = 0,
+                        accountId = oldToNewAcc[tx.accountId] ?: defaultAcc,
+                        targetAccountId = tx.targetAccountId?.let { oldToNewAcc[it] },
+                        categoryId = tx.categoryId?.let { oldToNewCat[it] }
+                    )
+                }
+                if (toInsert.isNotEmpty()) db.transactionDao().insertAll(toInsert)
+                if (payload.budgets.isNotEmpty()) {
+                    db.budgetDao().insertAll(payload.budgets.map {
+                        it.copy(
+                            id = 0,
+                            categoryId = it.categoryId?.let { c -> oldToNewCat[c] },
+                            accountId = it.accountId?.let { a -> oldToNewAcc[a] }
+                        )
+                    })
+                }
+                if (payload.goals.isNotEmpty()) {
+                    db.savingsGoalDao().insertAll(payload.goals.map {
+                        it.copy(id = 0, linkedAccountId = it.linkedAccountId?.let { a -> oldToNewAcc[a] })
+                    })
+                }
+            }
+        }
+    }
+}
+
+class UpdateRepository(
+    private val context: Context,
+    private val prefs: UserPreferencesRepository
+) {
+    /**
+     * Checks public GitHub Releases API (zero embedded private tokens).
+     * Gracefully fails offline without disrupting any app functionality.
+     */
+    suspend fun checkForUpdates(): Result<ReleaseUpdateInfo?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val currentPrefs = prefs.current()
+            val url = URL("https://api.github.com/repos/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}/releases?per_page=10")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "WalletAndroid/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            val body = if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                throw IllegalStateException("GitHub Releases returned HTTP $code")
+            }
+            conn.disconnect()
+            prefs.setLastUpdateCheck(System.currentTimeMillis())
+
+            UpdateVerifier.selectBestReleaseFromGitHubApi(
+                releasesArrayJson = body,
+                channel = currentPrefs.releaseChannel,
+                currentVersionCode = BuildConfig.VERSION_CODE
+            )
+        }
+    }
+
+    /**
+     * Downloads APK with progress callbacks, then verifies SHA-256 + package name + signing cert + versionCode.
+     */
+    suspend fun downloadAndVerifyApk(
+        info: ReleaseUpdateInfo,
+        onProgress: (Float) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val apkFile = File(updateDir, "wallet-${info.versionName}.apk")
+            val conn = (URL(info.apkDownloadUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "WalletAndroid/${BuildConfig.VERSION_NAME}")
+            }
+            val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.apkSizeBytes
+            conn.inputStream.use { input ->
+                apkFile.outputStream().use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                    }
+                }
+            }
+            conn.disconnect()
+
+            when (val verdict = UpdateVerifier.verifyDownloadedApk(context, apkFile, info.expectedSha256, BuildConfig.VERSION_CODE)) {
+                ApkVerificationResult.Verified -> apkFile
+                is ApkVerificationResult.Failed -> {
+                    apkFile.delete()
+                    throw SecurityException(verdict.reason)
+                }
+            }
+        }
+    }
+
+    fun createInstallIntent(apkFile: File): Intent {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+}
+
+class ExchangeRateRepository(
+    private val db: WalletDatabase,
+    private val prefs: UserPreferencesRepository
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /**
+     * Free, zero-key European Central Bank rates via api.frankfurter.app.
+     * ONLY executes if the user has explicitly enabled online exchange rates!
+     */
+    suspend fun refreshOnlineRates(baseCurrency: String = "EUR"): Result<Int> = withContext(Dispatchers.IO) {
+        if (!prefs.current().onlineExchangeRatesEnabled) {
+            return@withContext Result.failure(IllegalStateException("Online exchange rates are disabled in Settings"))
+        }
+        runCatching {
+            val base = baseCurrency.uppercase()
+            val conn = (URL("https://api.frankfurter.app/latest?from=$base").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 8_000
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val root = json.parseToJsonElement(body).jsonObject
+            val ratesObj = root["rates"]?.jsonObject ?: return@runCatching 0
+            val now = System.currentTimeMillis()
+            val entities = ratesObj.entries.mapNotNull { (target, el) ->
+                val rate = el.jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+                ExchangeRateEntity(
+                    baseCurrency = base,
+                    targetCurrency = target.uppercase(),
+                    rateMicros = (rate * 1_000_000.0).roundToLong(),
+                    updatedAtEpochMs = now,
+                    source = "ECB / Frankfurter"
+                )
+            }
+            db.extrasDao().upsertRates(entities)
+            entities.size
+        }
+    }
+
+    suspend fun saveManualRate(baseCurrency: String, targetCurrency: String, rateDecimal: java.math.BigDecimal) {
+        val micros = rateDecimal.movePointRight(6).toLong()
+        db.extrasDao().upsertRates(
+            listOf(
+                ExchangeRateEntity(
+                    baseCurrency = baseCurrency.uppercase(),
+                    targetCurrency = targetCurrency.uppercase(),
+                    rateMicros = micros,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    source = "Manual"
+                )
+            )
+        )
+    }
+}

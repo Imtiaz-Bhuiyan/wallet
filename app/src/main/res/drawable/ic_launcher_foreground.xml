@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimal retro-futuristic Wallet glyph with lime clasp & dot-matrix dots -->
+    <path
+        android:fillColor="#D2F86A"
+        android:pathData="M28,36 C28,31.58 31.58,28 36,28 L72,28 C76.42,28 80,31.58 80,36 L80,72 C80,76.42 76.42,80 72,80 L36,80 C31.58,80 28,76.42 28,72 Z" />
+    <path
+        android:fillColor="#101010"
+        android:pathData="M36,42 L72,42 L72,47 L36,47 Z" />
+    <path
+        android:fillColor="#101010"
+        android:pathData="M56,54 C56,51.79 57.79,50 60,50 L80,50 L80,64 L60,64 C57.79,64 56,62.21 56,60 Z" />
+    <path
+        android:fillColor="#D2F86A"
+        android:pathData="M62,57 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#101010"
+        android:pathData="M39,68 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+    <path
+        android:fillColor="#101010"
+        android:pathData="M46,68 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+</vector>

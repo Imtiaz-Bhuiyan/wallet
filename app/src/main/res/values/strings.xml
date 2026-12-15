@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wallet</string>
+    <string name="notification_listener_label">Wallet Auto Capture</string>
+    <string name="widget_small_label">Wallet • Balance</string>
+    <string name="widget_medium_label">Wallet • Monthly Pulse</string>
+    <string name="widget_large_label">Wallet • Dashboard</string>
+    <string name="widget_quick_add_label">Wallet • Quick Expense</string>
+    <string name="widget_goal_label">Wallet • Savings Goal</string>
+    <string name="widget_bills_label">Wallet • Upcoming Bills</string>
+    <string name="widget_allowance_label">Wallet • Daily Allowance</string>
+</resources>

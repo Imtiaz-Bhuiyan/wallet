@@ -1,0 +1,86 @@
+name: Android CI & Verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  unit-lint-and-build:
+    name: Unit Tests, Lint & APK Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Run Unit, Parser, CSV, Backup & 50k Performance Tests
+        run: ./gradlew :app:testGithubDebugUnitTest --info
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintGithubDebug
+
+      - name: Build Debug APKs (Wallet + Synthetic Bank Notifier)
+        run: ./gradlew :app:assembleGithubDebug :test-bank-notifier:assembleDebug
+
+      - name: Upload Debug APKs & Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-debug-build
+          path: |
+            app/build/outputs/apk/github/debug/*.apk
+            test-bank-notifier/build/outputs/apk/debug/*.apk
+            app/build/reports/lint-results-githubDebug.html
+            app/build/reports/tests/testGithubDebugUnitTest/
+
+  emulator-instrumentation:
+    name: Emulator UI, Screenshots & Synthetic Notification Capture
+    runs-on: ubuntu-latest
+    needs: unit-lint-and-build
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Enable KVM for fast Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Instrumentation Tests & Synthetic Bank Notification Verification
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_7
+          script: |
+            chmod +x ./gradlew
+            ./gradlew :app:connectedGithubDebugAndroidTest :test-bank-notifier:installDebug
+            adb shell cmd notification allow_listener app.imtiaz.wallet.v2.debug/app.imtiaz.wallet.service.WalletNotificationListenerService || true
+            adb shell am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver --es title "LHV" --es text "Card payment of EUR 12.50 at Rimi"
+            sleep 3
+            mkdir -p emulator-screenshots
+            adb pull /sdcard/Android/data/app.imtiaz.wallet.v2.debug/files/screenshots emulator-screenshots || true
+
+      - name: Upload Emulator Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: emulator-screenshots/

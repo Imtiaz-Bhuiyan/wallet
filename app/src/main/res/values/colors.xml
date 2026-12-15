@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_bg_dark">#101010</color>
+    <color name="ic_bg_lime">#D2F86A</color>
+    <color name="ic_bg_lavender">#BCA7FF</color>
+    <color name="ic_bg_mono">#F6F5F0</color>
+</resources>
