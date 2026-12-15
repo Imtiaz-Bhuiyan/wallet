@@ -258,7 +258,16 @@ class WalletRepository(private val db: WalletDatabase) {
     suspend fun deleteAccount(account: AccountEntity) = accountDao.delete(account)
 
     suspend fun saveCategory(category: CategoryEntity): Long = categoryDao.insert(category)
-    suspend fun deleteCategory(category: CategoryEntity) = categoryDao.delete(category)
+    suspend fun deleteCategory(category: CategoryEntity) = db.withTransaction {
+        val sqldb = db.openHelper.writableDatabase
+        sqldb.execSQL("UPDATE transactions SET categoryId = NULL WHERE categoryId = ?", arrayOf(category.id))
+        sqldb.execSQL("UPDATE budgets SET categoryId = NULL WHERE categoryId = ?", arrayOf(category.id))
+        sqldb.execSQL("UPDATE recurring_rules SET categoryId = NULL WHERE categoryId = ?", arrayOf(category.id))
+        sqldb.execSQL("UPDATE transaction_templates SET categoryId = NULL WHERE categoryId = ?", arrayOf(category.id))
+        sqldb.execSQL("UPDATE captured_notifications SET suggestedCategoryId = NULL WHERE suggestedCategoryId = ?", arrayOf(category.id))
+        sqldb.execSQL("DELETE FROM categorisation_rules WHERE categoryId = ?", arrayOf(category.id))
+        categoryDao.delete(category)
+    }
 
     suspend fun saveBudget(budget: BudgetEntity): Long = budgetDao.insert(budget)
     suspend fun deleteBudget(budget: BudgetEntity) = budgetDao.delete(budget)

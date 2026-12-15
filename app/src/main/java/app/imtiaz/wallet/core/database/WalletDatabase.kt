@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
+import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.imtiaz.wallet.core.database.dao.*
 import app.imtiaz.wallet.core.database.entity.*
@@ -13,8 +14,8 @@ import app.imtiaz.wallet.core.model.AccountType
 import app.imtiaz.wallet.core.model.RuleMatchType
 import app.imtiaz.wallet.core.model.TransactionType
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Database(
     entities = [
@@ -83,28 +84,22 @@ abstract class WalletDatabase : RoomDatabase() {
             }
         }
 
-        fun create(context: Context, scope: CoroutineScope): WalletDatabase {
-            lateinit var instance: WalletDatabase
-            instance = Room.databaseBuilder(
+        private val seedMutex = Mutex()
+
+        fun create(context: Context, @Suppress("UNUSED_PARAMETER") scope: CoroutineScope): WalletDatabase {
+            return Room.databaseBuilder(
                 context.applicationContext,
                 WalletDatabase::class.java,
                 DB_NAME
             )
                 .addMigrations(MIGRATION_1_2)
-                .addCallback(object : Callback() {
-                    override fun onCreate(db: SupportSQLiteDatabase) {
-                        super.onCreate(db)
-                        scope.launch(Dispatchers.IO) {
-                            seedDefaultsIfNeeded(instance)
-                        }
-                    }
-                })
                 .build()
-            return instance
         }
 
-        suspend fun seedDefaultsIfNeeded(db: WalletDatabase) {
-            if (db.categoryDao().getAllSync().isEmpty()) {
+        suspend fun seedDefaultsIfNeeded(db: WalletDatabase) = seedMutex.withLock {
+            db.withTransaction {
+                deduplicateSeededDefaultsInternal(db)
+                if (db.categoryDao().getAllSync().isEmpty()) {
                 val defaultCategories = listOf(
                     // Expense categories
                     CategoryEntity(name = "Groceries", type = TransactionType.EXPENSE, iconKey = "groceries", colorHex = 0xFFD2F86A, isSystem = true, sortOrder = 1),
@@ -200,6 +195,63 @@ abstract class WalletDatabase : RoomDatabase() {
                         )
                     )
                 )
+            }
+            }
+        }
+
+        /**
+         * Safely cleans up duplicate seeded categories, rules, and empty duplicate default accounts
+         * if a prior v2.0.0 build seeded defaults twice concurrently.
+         */
+        private suspend fun deduplicateSeededDefaultsInternal(db: WalletDatabase) {
+            val allCats = db.categoryDao().getAllSync()
+            if (allCats.isNotEmpty()) {
+                val grouped = allCats.groupBy { "${it.name.trim().lowercase()}|${it.type.name}" }
+                val sqldb = db.openHelper.writableDatabase
+                grouped.values.filter { it.size > 1 }.forEach { dupGroup ->
+                    val sorted = dupGroup.sortedBy { it.id }
+                    val keepId = sorted.first().id
+                    sorted.drop(1).filter { it.isSystem }.forEach { dup ->
+                        sqldb.execSQL("UPDATE transactions SET categoryId = ? WHERE categoryId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE transaction_splits SET categoryId = ? WHERE categoryId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE budgets SET categoryId = ? WHERE categoryId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE recurring_rules SET categoryId = ? WHERE categoryId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE categorisation_rules SET categoryId = ? WHERE categoryId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE transaction_templates SET categoryId = ? WHERE categoryId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE captured_notifications SET suggestedCategoryId = ? WHERE suggestedCategoryId = ?", arrayOf(keepId, dup.id))
+                        db.categoryDao().delete(dup)
+                    }
+                }
+            }
+
+            val allRules = db.categorisationRuleDao().getAllSync()
+            if (allRules.isNotEmpty()) {
+                val groupedRules = allRules.groupBy {
+                    "${it.pattern.trim().lowercase()}|${it.matchType.name}|${it.categoryId}|${it.transactionType?.name.orEmpty()}"
+                }
+                groupedRules.values.filter { it.size > 1 }.forEach { dupRules ->
+                    dupRules.sortedBy { it.id }.drop(1).forEach { dup ->
+                        db.categorisationRuleDao().delete(dup)
+                    }
+                }
+            }
+
+            val allAccs = db.accountDao().getAllAccountsSync()
+            if (allAccs.size > 2) {
+                val sqldb = db.openHelper.writableDatabase
+                val groupedAccs = allAccs.groupBy { "${it.name.trim().lowercase()}|${it.type.name}|${it.currencyCode}" }
+                groupedAccs.values.filter { it.size > 1 }.forEach { dupAccs ->
+                    val sorted = dupAccs.sortedBy { it.id }
+                    val keepId = sorted.first().id
+                    sorted.drop(1).filter { it.openingBalanceMinor == 0L }.forEach { dup ->
+                        sqldb.execSQL("UPDATE transactions SET accountId = ? WHERE accountId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE transactions SET targetAccountId = ? WHERE targetAccountId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE budgets SET accountId = ? WHERE accountId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE recurring_rules SET accountId = ? WHERE accountId = ?", arrayOf(keepId, dup.id))
+                        sqldb.execSQL("UPDATE bank_app_configs SET linkedAccountId = ? WHERE linkedAccountId = ?", arrayOf(keepId, dup.id))
+                        db.accountDao().delete(dup)
+                    }
+                }
             }
         }
     }

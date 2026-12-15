@@ -36,8 +36,8 @@ android {
         applicationId = customAppId
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("walletVersionCode")?.toString()?.toIntOrNull()) ?: 20000
-        versionName = (project.findProperty("walletVersionName")?.toString()) ?: "2.0.0"
+        versionCode = (project.findProperty("walletVersionCode")?.toString()?.toIntOrNull()) ?: 20001
+        versionName = (project.findProperty("walletVersionName")?.toString()) ?: "2.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

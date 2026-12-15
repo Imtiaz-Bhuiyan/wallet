@@ -214,7 +214,7 @@ fun CategoriesAndRulesScreen(
                 showCreateCategory = false
                 editingCategory = null
             },
-            onDelete = editingCategory?.takeIf { !it.isSystem }?.let { c ->
+            onDelete = editingCategory?.let { c ->
                 {
                     onDeleteCategory(c)
                     editingCategory = null
@@ -265,6 +265,7 @@ private fun CategoryEditorSheet(
     var iconKey by remember { mutableStateOf(existing?.iconKey ?: "category") }
     var colorHex by remember { mutableStateOf(existing?.colorHex ?: 0xFFD2F86A) }
     var isArchived by remember { mutableStateOf(existing?.isArchived ?: false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.card) {
         LazyColumn(
@@ -355,12 +356,35 @@ private fun CategoryEditorSheet(
                         text = "Delete Category",
                         containerColor = colors.expenseSurface,
                         contentColor = colors.expenseText,
-                        onClick = onDelete,
+                        onClick = { showDeleteConfirm = true },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = colors.card,
+            title = { Text("Delete \"${existing?.name ?: name}\"?", color = colors.textPrimary) },
+            text = {
+                Text(
+                    "This removes the category and any linked auto-categorisation rules. Past transactions will be kept as Uncategorised.",
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDelete()
+                }) { Text("Delete", color = colors.expenseText) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel", color = colors.textSecondary) }
+            }
+        )
     }
 }
 

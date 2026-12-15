@@ -205,6 +205,37 @@ class RoomDatabaseAndPerformanceTest {
     }
 
     @Test
+    fun seededDefaults_deduplicatesAndAllowsDeletingAnyCategorySafely() = runBlocking {
+        val initialCount = db.categoryDao().getAllSync().size
+        assertThat(initialCount).isEqualTo(19)
+
+        // Simulate duplicate system category + rule from prior concurrent seed
+        val groceries = db.categoryDao().findByNameAndType("Groceries", TransactionType.EXPENSE)!!
+        val dupId = db.categoryDao().insert(groceries.copy(id = 0))
+        val accId = db.accountDao().getAllAccountsSync().first().id
+        val txId = walletRepo.saveTransaction(
+            TransactionEntity(
+                type = TransactionType.EXPENSE,
+                amountMinor = 999L,
+                accountId = accId,
+                categoryId = dupId,
+                merchant = "Rimi",
+                timestampEpochMs = System.currentTimeMillis()
+            )
+        )
+
+        // Re-running seedDefaultsIfNeeded deduplicates and re-points transactions to primary category
+        WalletDatabase.seedDefaultsIfNeeded(db)
+        assertThat(db.categoryDao().getAllSync().size).isEqualTo(19)
+        assertThat(db.transactionDao().getById(txId)?.categoryId).isEqualTo(groceries.id)
+
+        // Deleting even a built-in category succeeds and nullifies categoryId on linked transactions
+        walletRepo.deleteCategory(groceries)
+        assertThat(db.categoryDao().getById(groceries.id)).isNull()
+        assertThat(db.transactionDao().getById(txId)?.categoryId).isNull()
+    }
+
+    @Test
     fun benchmarkScale_100_1000_10000_50000_transactions() = runBlocking {
         val accId = db.accountDao().getAllAccountsSync().first().id
         val catId = db.categoryDao().getAllSync().first().id
