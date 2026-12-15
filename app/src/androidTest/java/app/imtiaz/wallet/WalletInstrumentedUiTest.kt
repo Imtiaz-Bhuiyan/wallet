@@ -28,8 +28,8 @@ class WalletInstrumentedUiTest {
         waitForText("New Transaction")
         captureDeviceScreenshot("02_add_transaction_dark")
 
-        // Close sheet via back press
-        composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        // Dismiss modal bottom sheet cleanly via system back (sheet handles back without closing MainActivity)
+        androidx.test.espresso.Espresso.pressBack()
         waitForContentDescription("Activity")
 
         // Activity screen
@@ -47,26 +47,37 @@ class WalletInstrumentedUiTest {
         waitForText("Auto Capture")
         captureDeviceScreenshot("05_more_dark")
 
-        // Open Auto Capture
+        // Open Auto Capture & switch to Parser Lab
         composeRule.onNodeWithText("Auto Capture").performClick()
         waitForText("Parser Lab")
+        composeRule.onNodeWithText("Parser Lab").performClick()
+        composeRule.waitForIdle()
         captureDeviceScreenshot("06_autocapture_dark")
 
-        // Return to More -> Appearance -> Switch to Light Mode
-        composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        waitForText("Appearance")
+        // Navigate back to More using top-bar Back button
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        waitForText("Auto Capture")
+
+        // Scroll MoreHub LazyVerticalGrid to bring Appearance into view, then switch to Light Mode
+        composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
+            .performScrollToNode(hasText("Appearance"))
         composeRule.onNodeWithText("Appearance").performClick()
         waitForText("THEME MODE")
         composeRule.onNodeWithText("Light").performClick()
         composeRule.waitForIdle()
         captureDeviceScreenshot("07_appearance_light")
 
-        // Return to Home in Light Mode
-        composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        // Return to More -> Home in Light Mode
+        composeRule.onNodeWithContentDescription("Back").performClick()
         waitForContentDescription("Home")
         composeRule.onNodeWithContentDescription("Home").performClick()
         composeRule.waitForIdle()
         captureDeviceScreenshot("08_home_light")
+
+        // Activity in Light Mode
+        composeRule.onNodeWithContentDescription("Activity").performClick()
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("09_activity_light")
     }
 
     private fun waitForContentDescription(desc: String) {
