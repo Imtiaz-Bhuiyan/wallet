@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -69,14 +69,19 @@ jobs:
           api-level: 34
           arch: x86_64
           profile: pixel_7
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
             chmod +x ./gradlew
+            adb shell input keyevent 82 || true
+            adb shell wm dismiss-keyguard || true
             ./gradlew :app:connectedGithubDebugAndroidTest :test-bank-notifier:installDebug
             adb shell cmd notification allow_listener app.imtiaz.wallet.v2.debug/app.imtiaz.wallet.service.WalletNotificationListenerService || true
             adb shell am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver --es title "LHV" --es text "Card payment of EUR 12.50 at Rimi"
             sleep 3
             mkdir -p emulator-screenshots
-            adb pull /sdcard/Android/data/app.imtiaz.wallet.v2.debug/files/screenshots emulator-screenshots || true
+            adb pull /sdcard/Android/data/app.imtiaz.wallet.v2.debug/files/screenshots/. emulator-screenshots/ || true
+            ls -la emulator-screenshots/
 
       - name: Upload Emulator Screenshots
         if: always()

@@ -1,7 +1,6 @@
 package app.imtiaz.wallet
 
 import android.graphics.Bitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -20,53 +19,84 @@ class WalletInstrumentedUiTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun navigateMajorScreensAndCaptureScreenshots() {
-        composeRule.waitForIdle()
-        captureScreenshot("01_home_dark")
+    fun navigateMajorScreensInDarkAndLightModesAndCaptureScreenshots() {
+        waitForContentDescription("Add transaction")
+        captureDeviceScreenshot("01_home_dark")
 
         // Open Add Transaction bottom sheet
         composeRule.onNodeWithContentDescription("Add transaction").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("New Transaction").assertIsDisplayed()
-        captureScreenshot("02_add_transaction_dark")
+        waitForText("New Transaction")
+        captureDeviceScreenshot("02_add_transaction_dark")
 
         // Close sheet via back press
         composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        composeRule.waitForIdle()
+        waitForContentDescription("Activity")
 
         // Activity screen
         composeRule.onNodeWithContentDescription("Activity").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Activity").assertIsDisplayed()
-        captureScreenshot("03_activity_dark")
+        waitForText("Activity")
+        captureDeviceScreenshot("03_activity_dark")
 
         // Analytics screen
         composeRule.onNodeWithContentDescription("Analytics").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Analytics").assertIsDisplayed()
-        captureScreenshot("04_analytics_dark")
+        waitForText("Analytics")
+        captureDeviceScreenshot("04_analytics_dark")
 
         // More hub
         composeRule.onNodeWithContentDescription("More").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Auto Capture").assertIsDisplayed()
-        captureScreenshot("05_more_dark")
+        waitForText("Auto Capture")
+        captureDeviceScreenshot("05_more_dark")
 
         // Open Auto Capture
         composeRule.onNodeWithText("Auto Capture").performClick()
+        waitForText("Parser Lab")
+        captureDeviceScreenshot("06_autocapture_dark")
+
+        // Return to More -> Appearance -> Switch to Light Mode
+        composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForText("Appearance")
+        composeRule.onNodeWithText("Appearance").performClick()
+        waitForText("THEME MODE")
+        composeRule.onNodeWithText("Light").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Parser Lab").assertIsDisplayed()
-        captureScreenshot("06_autocapture_dark")
+        captureDeviceScreenshot("07_appearance_light")
+
+        // Return to Home in Light Mode
+        composeRule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForContentDescription("Home")
+        composeRule.onNodeWithContentDescription("Home").performClick()
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("08_home_light")
     }
 
-    private fun captureScreenshot(name: String) {
-        runCatching {
-            val bmp = composeRule.onRoot().captureToImage().asAndroidBitmap()
-            val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
-            FileOutputStream(File(dir, "$name.png")).use { out ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
-            }
-            assertThat(File(dir, "$name.png").length()).isGreaterThan(0L)
+    private fun waitForContentDescription(desc: String) {
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            runCatching {
+                composeRule.onAllNodesWithContentDescription(desc).fetchSemanticsNodes().isNotEmpty()
+            }.getOrDefault(false)
         }
+        composeRule.waitForIdle()
+    }
+
+    private fun waitForText(text: String) {
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            runCatching {
+                composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            }.getOrDefault(false)
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun captureDeviceScreenshot(name: String) {
+        Thread.sleep(450)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val bmp = instrumentation.uiAutomation.takeScreenshot()
+        assertThat(bmp).isNotNull()
+        val dir = File(instrumentation.targetContext.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+        val file = File(dir, "$name.png")
+        FileOutputStream(file).use { out ->
+            bmp!!.compress(Bitmap.CompressFormat.PNG, 92, out)
+        }
+        assertThat(file.length()).isGreaterThan(0L)
     }
 }
