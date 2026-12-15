@@ -49,7 +49,9 @@ class WalletInstrumentedUiTest {
 
         // Open Auto Capture & switch to Parser Lab
         composeRule.onNodeWithText("Auto Capture").performClick()
-        waitForText("Parser Lab")
+        waitForText("Auto Capture")
+        composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
+            .performScrollToNode(hasText("Parser Lab"))
         composeRule.onNodeWithText("Parser Lab").performClick()
         composeRule.waitForIdle()
         captureDeviceScreenshot("06_autocapture_dark")

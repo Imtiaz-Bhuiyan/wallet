@@ -71,21 +71,7 @@ jobs:
           profile: pixel_7
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            chmod +x ./gradlew
-            adb shell input keyevent 82 || true
-            adb shell wm dismiss-keyguard || true
-            set +e
-            ./gradlew :app:connectedGithubDebugAndroidTest :test-bank-notifier:installDebug
-            TEST_STATUS=$?
-            set -e
-            adb shell cmd notification allow_listener app.imtiaz.wallet.v2.debug/app.imtiaz.wallet.service.WalletNotificationListenerService || true
-            adb shell am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver --es title "LHV" --es text "Card payment of EUR 12.50 at Rimi"
-            sleep 3
-            mkdir -p emulator-screenshots
-            adb pull /sdcard/Android/data/app.imtiaz.wallet.v2.debug/files/screenshots/. emulator-screenshots/ || true
-            ls -la emulator-screenshots/
-            exit $TEST_STATUS
+          script: bash .github/scripts/run-emulator-tests.sh
 
       - name: Upload Emulator Screenshots
         if: always()

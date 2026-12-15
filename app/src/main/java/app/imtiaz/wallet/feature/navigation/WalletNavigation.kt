@@ -158,7 +158,7 @@ fun WalletFloatingBottomBar(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
-                        contentDescription = "Add transaction",
+                        contentDescription = null,
                         tint = WalletPalette.DarkOnBright,
                         modifier = Modifier.size(26.dp)
                     )
