@@ -103,9 +103,6 @@ fun HomeDashboardScreen(
         item(key = "header") {
             HomeTopHeader(
                 prefs = state.prefs,
-                pendingCapturesCount = state.pendingCapturesCount,
-                onTogglePrivacy = onTogglePrivacy,
-                onOpenInbox = onOpenInbox,
                 onOpenSettings = onOpenSettings,
                 onOpenCustomise = { showCustomiseSheet = true }
             )
@@ -203,9 +200,6 @@ fun HomeDashboardScreen(
 @Composable
 private fun HomeTopHeader(
     prefs: UserPreferences,
-    pendingCapturesCount: Int,
-    onTogglePrivacy: () -> Unit,
-    onOpenInbox: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenCustomise: () -> Unit
 ) {
@@ -260,43 +254,15 @@ private fun HomeTopHeader(
                 Text(
                     text = dateLabel.uppercase(),
                     style = WalletTextStyles.dotBadge,
-                    color = if (colors.isDark) colors.accent else colors.textSecondary
+                    color = if (colors.isDark) colors.accent else colors.textSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            HeaderIconPill(
-                icon = if (prefs.privacyHideBalances) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                contentDesc = "Toggle privacy mode",
-                active = prefs.privacyHideBalances,
-                onClick = onTogglePrivacy
-            )
-            Box {
-                HeaderIconPill(
-                    icon = Icons.Outlined.NotificationsActive,
-                    contentDesc = "Auto capture inbox",
-                    active = pendingCapturesCount > 0,
-                    onClick = onOpenInbox
-                )
-                if (pendingCapturesCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 2.dp, y = (-2).dp)
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(colors.expenseText),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = pendingCapturesCount.coerceAtMost(9).toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             HeaderIconPill(
                 icon = Icons.Outlined.Tune,
                 contentDesc = "Customise dashboard",
