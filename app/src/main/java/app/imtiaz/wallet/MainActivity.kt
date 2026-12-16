@@ -703,7 +703,7 @@ private fun WalletRootApp(
             title = { Text("What's New in Wallet ${BuildConfig.VERSION_NAME}", color = WalletTheme.colors.textPrimary) },
             text = {
                 Text(
-                    "Your database and settings were upgraded safely. Enjoy native Jetpack Compose performance, local Auto Capture, Glance widgets, and encrypted backups — free forever.",
+                    "Your database and settings were upgraded safely. Wallet v2.2.0 brings the refreshed Nothing Bento Kinetic UI in Dark & Light modes, the new Electric Lime adaptive app icon, and optional zero-knowledge Google Drive sync — free forever.",
                     color = WalletTheme.colors.textSecondary
                 )
             },

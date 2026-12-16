@@ -78,6 +78,15 @@ object WalletTextStyles {
         fontFeatureSettings = "tnum"
     )
 
+    val amountLarge = TextStyle(
+        fontFamily = SpaceGroteskFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 21.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.4).sp,
+        fontFeatureSettings = "tnum"
+    )
+
     val amountMedium = TextStyle(
         fontFamily = SpaceGroteskFamily,
         fontWeight = FontWeight.SemiBold,

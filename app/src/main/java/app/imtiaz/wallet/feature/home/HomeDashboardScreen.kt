@@ -136,7 +136,8 @@ fun HomeDashboardScreen(
                     item(key = "bento_summary") {
                         BentoFinancialSummary(
                             state = state,
-                            moneyConfig = moneyConfig
+                            moneyConfig = moneyConfig,
+                            onOpenBudgets = onOpenBudgets
                         )
                     }
                 }
@@ -146,15 +147,15 @@ fun HomeDashboardScreen(
                     }
                 }
                 DashboardSection.RECENT_ACTIVITY -> {
-                    item(key = "recent_header") {
-                        WalletSectionHeader(
-                            title = "Recent Activity",
-                            badge = "${state.recentTransactions.size}",
-                            actionText = "View all",
-                            onActionClick = onOpenActivity
-                        )
-                    }
                     if (state.recentTransactions.isEmpty()) {
+                        item(key = "recent_header") {
+                            WalletSectionHeader(
+                                title = "Recent Activity",
+                                badge = "0",
+                                actionText = "View all",
+                                onActionClick = onOpenActivity
+                            )
+                        }
                         item(key = "recent_empty") {
                             WalletEmptyState(
                                 title = "No transactions yet",
@@ -165,30 +166,19 @@ fun HomeDashboardScreen(
                             )
                         }
                     } else {
-                        val zone = ZoneId.systemDefault()
-                        val grouped = state.recentTransactions.take(12).groupBy { tx ->
-                            Instant.ofEpochMilli(tx.timestampEpochMs).atZone(zone).toLocalDate()
-                        }
-                        val accountsById = state.accounts.associate { it.account.id to it.account }
-                        grouped.forEach { (date, txs) ->
-                            item(key = "date_${date.toEpochDay()}") {
-                                Text(
-                                    text = formatFriendlyDate(date).uppercase(),
-                                    style = WalletTextStyles.dotLabel,
-                                    color = colors.textSecondary,
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                                )
+                        item(key = "recent_activity_bento") {
+                            val accountsById = remember(state.accounts) {
+                                state.accounts.associate { it.account.id to it.account }
                             }
-                            items(txs, key = { "tx_${it.id}" }) { tx ->
-                                TransactionRowCard(
-                                    tx = tx,
-                                    category = tx.categoryId?.let { state.categoriesById[it] },
-                                    accountName = accountsById[tx.accountId]?.name ?: "Account",
-                                    use24Hour = state.prefs.use24HourTime,
-                                    moneyConfig = moneyConfig,
-                                    onClick = { onEditTransaction(tx) }
-                                )
-                            }
+                            RecentActivityBentoCard(
+                                transactions = state.recentTransactions.take(8),
+                                categoriesById = state.categoriesById,
+                                accountsById = accountsById,
+                                use24Hour = state.prefs.use24HourTime,
+                                moneyConfig = moneyConfig,
+                                onViewAll = onOpenActivity,
+                                onEditTransaction = onEditTransaction
+                            )
                         }
                     }
                 }
@@ -244,25 +234,35 @@ private fun HomeTopHeader(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = greeting.uppercase(),
-                    style = WalletTextStyles.dotLabel,
-                    color = colors.textSecondary
-                )
-                Text(
-                    text = "• $dateLabel".uppercase(),
-                    style = WalletTextStyles.dotLabel,
-                    color = if (colors.isDark) colors.accent else colors.textSecondary
-                )
+            val greetLine = if (prefs.userName.isNotBlank() && !prefs.userName.equals("Wallet", true)) {
+                "${greeting.uppercase()}, ${prefs.userName.uppercase()}"
+            } else {
+                "${greeting.uppercase()} • ${dateLabel.uppercase()}"
             }
             Text(
-                text = prefs.userName,
-                style = MaterialTheme.typography.headlineMedium,
-                color = colors.textPrimary,
+                text = greetLine,
+                style = WalletTextStyles.dotLabel,
+                color = colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Wallet",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = dateLabel.uppercase(),
+                    style = WalletTextStyles.dotBadge,
+                    color = if (colors.isDark) colors.accent else colors.textSecondary
+                )
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -322,9 +322,9 @@ private fun HeaderIconPill(
     Box(
         modifier = Modifier
             .size(38.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(CircleShape)
             .background(if (active) colors.accent else colors.card)
-            .border(1.dp, colors.border.copy(alpha = 0.6f), RoundedCornerShape(13.dp))
+            .border(1.dp, colors.border.copy(alpha = 0.65f), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -403,47 +403,56 @@ private fun BalanceCardCarousel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(slide.cardColor)
-                    .padding(20.dp)
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = slide.title.uppercase(),
-                                style = WalletTextStyles.dotBadge,
-                                color = mutedFg
-                            )
-                            Text(
-                                text = slide.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "${slide.title.uppercase()} // ${slide.currency}",
+                                style = WalletTextStyles.dotLabel,
                                 color = mutedFg,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (!slide.isAllAccounts) {
+                                Text(
+                                    text = slide.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = mutedFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(fg.copy(alpha = 0.12f))
-                                .clickable(onClick = onTogglePrivacy)
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            DotMatrixCornerGrid(
+                                dotColor = fg.copy(alpha = 0.24f),
+                                rows = 3,
+                                cols = 6
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(fg.copy(alpha = 0.10f))
+                                    .clickable(onClick = onTogglePrivacy),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(slide.currency, style = WalletTextStyles.dotBadge, color = fg)
                                 Icon(
                                     imageVector = if (state.prefs.privacyHideBalances) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                     contentDescription = "Hide or reveal balance",
                                     tint = fg,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
@@ -455,45 +464,34 @@ private fun BalanceCardCarousel(
                         color = fg
                     )
 
-                    // Monthly change + subtle sparkline trend
+                    // High-contrast obsidian monthly-net pill + smooth cubic sparkline (Nothing Bento Kinetic)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(WalletPalette.DarkOnBright)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
                             Text(
-                                text = "THIS MONTH NET",
-                                style = WalletTextStyles.dotBadge,
-                                color = mutedFg
-                            )
-                            Text(
-                                text = MoneyMath.format(
-                                    state.monthNetMinor,
-                                    slide.currency,
-                                    moneyConfig,
-                                    showPlusSign = true
-                                ),
-                                style = WalletTextStyles.amountCompact,
-                                color = fg
+                                text = "${MoneyMath.format(state.monthNetMinor, slide.currency, moneyConfig, showPlusSign = true)} this month",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (slide.cardColor == colors.accent) slide.cardColor else WalletPalette.DarkTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         SparklineCanvas(
                             points = state.balanceTrendPoints,
                             strokeColor = fg,
                             modifier = Modifier
-                                .width(116.dp)
+                                .width(114.dp)
                                 .height(34.dp)
                         )
                     }
-
-                    DotMatrixStrip(
-                        dotColor = fg.copy(alpha = 0.18f),
-                        rows = 2,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(14.dp)
-                    )
                 }
             }
         }
@@ -521,6 +519,27 @@ private fun BalanceCardCarousel(
 }
 
 @Composable
+private fun DotMatrixCornerGrid(
+    dotColor: Color,
+    rows: Int = 3,
+    cols: Int = 6
+) {
+    Canvas(modifier = Modifier.size(width = (cols * 6).dp, height = (rows * 6).dp)) {
+        val spacing = 6.dp.toPx()
+        val radius = 1.5.dp.toPx()
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                drawCircle(
+                    color = dotColor,
+                    radius = radius,
+                    center = Offset(radius + c * spacing, radius + r * spacing)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SparklineCanvas(
     points: List<Long>,
     strokeColor: Color,
@@ -532,20 +551,27 @@ private fun SparklineCanvas(
         val maxVal = data.max()
         val span = (maxVal - minVal).coerceAtLeast(1L).toFloat()
         val stepX = size.width / (data.size - 1).coerceAtLeast(1)
-        val path = Path()
-
-        data.forEachIndexed { i, v ->
+        val coords = data.mapIndexed { i, v ->
             val x = i * stepX
-            val y = size.height - ((v - minVal) / span) * (size.height - 6.dp.toPx()) - 3.dp.toPx()
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            val y = size.height - ((v - minVal) / span) * (size.height - 8.dp.toPx()) - 4.dp.toPx()
+            Offset(x, y)
+        }
+        val path = Path().apply {
+            moveTo(coords.first().x, coords.first().y)
+            for (i in 0 until coords.lastIndex) {
+                val p0 = coords[i]
+                val p1 = coords[i + 1]
+                val midX = (p0.x + p1.x) / 2f
+                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+            }
         }
         drawPath(
             path = path,
             color = strokeColor,
-            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
-        val lastY = size.height - ((data.last() - minVal) / span) * (size.height - 6.dp.toPx()) - 3.dp.toPx()
-        drawCircle(color = strokeColor, radius = 3.2.dp.toPx(), center = Offset(size.width, lastY))
+        val last = coords.last()
+        drawCircle(color = strokeColor, radius = 3.2.dp.toPx(), center = last)
     }
 }
 
@@ -556,119 +582,142 @@ private fun QuickActionsRow(
     onTransfer: () -> Unit,
     onBudget: () -> Unit
 ) {
-    val colors = WalletTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly
     ) {
-        QuickActionPill("Expense", Icons.Outlined.ArrowUpward, colors.expenseSurface, colors.expenseText, onExpense, Modifier.weight(1f))
-        QuickActionPill("Income", Icons.Outlined.ArrowDownward, colors.incomeSurface, colors.incomeText, onIncome, Modifier.weight(1f))
-        QuickActionPill("Transfer", Icons.Outlined.SwapHoriz, colors.infoSurface, colors.infoText, onTransfer, Modifier.weight(1f))
-        QuickActionPill("Budget", Icons.Outlined.PieChart, colors.highlightSurface, colors.highlightText, onBudget, Modifier.weight(1f))
+        QuickActionCircle("Expense", Icons.Outlined.CreditCard, onExpense, Modifier.weight(1f))
+        QuickActionCircle("Income", Icons.Outlined.ArrowDownward, onIncome, Modifier.weight(1f))
+        QuickActionCircle("Transfer", Icons.Outlined.SwapHoriz, onTransfer, Modifier.weight(1f))
+        QuickActionCircle("Budget", Icons.Outlined.PieChart, onBudget, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun QuickActionPill(
+private fun QuickActionCircle(
     label: String,
     icon: ImageVector,
-    bg: Color,
-    fg: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    BentoCard(
-        modifier = modifier,
-        containerColor = bg,
-        borderColor = null,
-        cornerRadius = 18.dp,
-        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 6.dp),
-        onClick = onClick
+    val colors = WalletTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .clip(CircleShape)
+                .background(colors.card)
+                .border(1.dp, colors.border.copy(alpha = if (colors.isDark) 0.55f else 0.75f), CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(20.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = colors.textPrimary,
+                modifier = Modifier.size(21.dp)
             )
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 @Composable
 private fun BentoFinancialSummary(
     state: HomeDashboardUiState,
-    moneyConfig: MoneyFormatConfig
+    moneyConfig: MoneyFormatConfig,
+    onOpenBudgets: () -> Unit
 ) {
     val colors = WalletTheme.colors
     val cur = state.prefs.defaultCurrency
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Row 1: Today's Spending (compact) + Monthly Net Savings (accent)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BentoMetricTile(
-                tag = "TODAY",
-                value = MoneyMath.format(state.todayExpenseMinor, cur, moneyConfig),
-                subtitle = "Spent today",
-                bg = colors.card,
-                valueColor = colors.textPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            BentoMetricTile(
-                tag = "NET SAVINGS",
-                value = MoneyMath.format(state.monthNetMinor, cur, moneyConfig, showPlusSign = true),
-                subtitle = "This month",
-                bg = if (state.monthNetMinor >= 0L) colors.incomeSurface else colors.expenseSurface,
-                valueColor = if (state.monthNetMinor >= 0L) colors.incomeText else colors.expenseText,
-                modifier = Modifier.weight(1.2f)
-            )
-        }
-
-        // Row 2: Monthly Income + Monthly Expenses
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Signature 2x2 Nothing Bento Kinetic pastel grid
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BentoMetricTile(
                 tag = "INCOME",
                 value = MoneyMath.format(state.monthIncomeMinor, cur, moneyConfig),
-                subtitle = "Month inflow",
-                bg = colors.card,
-                valueColor = colors.incomeText,
+                bg = colors.bentoMint,
+                valueColor = colors.bentoInk,
                 modifier = Modifier.weight(1f)
             )
             BentoMetricTile(
                 tag = "EXPENSES",
                 value = MoneyMath.format(state.monthExpenseMinor, cur, moneyConfig),
-                subtitle = "Month outflow",
-                bg = colors.card,
-                valueColor = colors.expenseText,
+                bg = colors.bentoCoral,
+                valueColor = colors.bentoInk,
                 modifier = Modifier.weight(1f)
             )
         }
 
-        // Row 3: Remaining Monthly Budget + Estimated Daily Allowance
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BentoMetricTile(
                 tag = "BUDGET LEFT",
                 value = state.remainingBudgetMinor?.let { MoneyMath.format(it, cur, moneyConfig) } ?: "Set budget",
-                subtitle = if (state.remainingBudgetMinor != null) "Remaining" else "Tap Budget above",
-                bg = colors.highlightSurface,
-                valueColor = colors.highlightText,
-                modifier = Modifier.weight(1.15f)
-            )
-            BentoMetricTile(
-                tag = "DAILY SAFE",
-                value = state.dailyAllowanceMinor?.let { "${MoneyMath.format(it, cur, moneyConfig)}/d" } ?: "—",
-                subtitle = "Est. daily allowance",
-                bg = colors.infoSurface,
-                valueColor = colors.infoText,
+                bg = colors.bentoLavender,
+                valueColor = colors.bentoInk,
+                onClick = onOpenBudgets,
                 modifier = Modifier.weight(1f)
             )
+            BentoMetricTile(
+                tag = "DAILY ALLOWANCE",
+                value = state.dailyAllowanceMinor?.let { MoneyMath.format(it, cur, moneyConfig) } ?: "—",
+                bg = colors.bentoYellow,
+                valueColor = colors.bentoInk,
+                onClick = onOpenBudgets,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Compact secondary telemetry bar (Today's Spend + Net Savings) so all dashboard metrics stay visible without vertical bloat
+        BentoCard(
+            containerColor = colors.card,
+            borderColor = colors.border.copy(alpha = 0.55f),
+            cornerRadius = 18.dp,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("TODAY", style = WalletTextStyles.dotBadge, color = colors.textSecondary)
+                    Text(
+                        MoneyMath.format(state.todayExpenseMinor, cur, moneyConfig),
+                        style = WalletTextStyles.amountCompact,
+                        color = colors.textPrimary
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(16.dp)
+                        .background(colors.border)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("NET", style = WalletTextStyles.dotBadge, color = colors.textSecondary)
+                    Text(
+                        MoneyMath.format(state.monthNetMinor, cur, moneyConfig, showPlusSign = true),
+                        style = WalletTextStyles.amountCompact,
+                        color = if (state.monthNetMinor >= 0L) colors.incomeText else colors.expenseText
+                    )
+                }
+            }
         }
     }
 }
@@ -677,36 +726,170 @@ private fun BentoFinancialSummary(
 private fun BentoMetricTile(
     tag: String,
     value: String,
-    subtitle: String,
     bg: Color,
     valueColor: Color,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val colors = WalletTheme.colors
     BentoCard(
         modifier = modifier,
         containerColor = bg,
-        borderColor = if (bg == colors.card) colors.border.copy(alpha = 0.55f) else null,
+        borderColor = null,
         cornerRadius = 20.dp,
-        contentPadding = PaddingValues(14.dp)
+        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 14.dp),
+        onClick = onClick
     ) {
-        Text(text = tag, style = WalletTextStyles.dotBadge, color = valueColor.copy(alpha = 0.78f))
+        Text(
+            text = tag,
+            style = WalletTextStyles.dotBadge,
+            color = valueColor.copy(alpha = 0.72f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Spacer(Modifier.height(6.dp))
         Text(
             text = value,
-            style = WalletTextStyles.amountMedium,
+            style = WalletTextStyles.amountLarge,
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (bg == colors.card) colors.textSecondary else valueColor.copy(alpha = 0.75f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    }
+}
+
+@Composable
+private fun RecentActivityBentoCard(
+    transactions: List<TransactionEntity>,
+    categoriesById: Map<Long, CategoryEntity>,
+    accountsById: Map<Long, app.imtiaz.wallet.core.database.entity.AccountEntity>,
+    use24Hour: Boolean,
+    moneyConfig: MoneyFormatConfig,
+    onViewAll: () -> Unit,
+    onEditTransaction: (TransactionEntity) -> Unit
+) {
+    val colors = WalletTheme.colors
+    BentoCard(
+        containerColor = colors.card,
+        borderColor = colors.border.copy(alpha = if (colors.isDark) 0.55f else 0.75f),
+        cornerRadius = 24.dp,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "RECENT ACTIVITY",
+                style = WalletTextStyles.dotLabel,
+                color = colors.textSecondary
+            )
+            Text(
+                text = "View all",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = if (colors.isDark) colors.accent else colors.textPrimary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onViewAll)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        transactions.forEachIndexed { idx, tx ->
+            val category = tx.categoryId?.let { categoriesById[it] }
+            val accountName = accountsById[tx.accountId]?.name ?: "Account"
+            val timeStr = remember(tx.timestampEpochMs, use24Hour) {
+                val pattern = if (use24Hour) "HH:mm" else "h:mm a"
+                Instant.ofEpochMilli(tx.timestampEpochMs)
+                    .atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH))
+            }
+            val iconKey = when (tx.type) {
+                TransactionType.TRANSFER -> "transfer"
+                TransactionType.ADJUSTMENT -> "analytics"
+                else -> category?.iconKey ?: "category"
+            }
+            val signedMinor = when (tx.type) {
+                TransactionType.EXPENSE -> -tx.amountMinor
+                TransactionType.INCOME -> tx.amountMinor
+                TransactionType.TRANSFER -> tx.amountMinor
+                TransactionType.ADJUSTMENT -> tx.amountMinor
+            }
+            val amountColor = when (tx.type) {
+                TransactionType.INCOME -> colors.incomeText
+                TransactionType.EXPENSE -> colors.textPrimary
+                TransactionType.TRANSFER -> colors.infoText
+                TransactionType.ADJUSTMENT -> colors.highlightText
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onEditTransaction(tx) }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(colors.bgSecondary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = WalletIcons.byKey(iconKey),
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = tx.merchant.ifBlank { category?.name ?: tx.type.name.lowercase().replaceFirstChar { it.uppercase() } },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (tx.isAutoCaptured) {
+                            DotMatrixBadge(
+                                text = "AUTO",
+                                containerColor = colors.accent.copy(alpha = if (colors.isDark) 0.2f else 0.55f),
+                                contentColor = if (colors.isDark) colors.accent else colors.textPrimary
+                            )
+                        }
+                    }
+                    Text(
+                        text = listOfNotNull(category?.name, accountName, timeStr).joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = MoneyMath.format(
+                        signedMinor,
+                        tx.currencyCode,
+                        moneyConfig,
+                        showPlusSign = tx.type == TransactionType.INCOME || tx.type == TransactionType.ADJUSTMENT
+                    ),
+                    style = WalletTextStyles.amountCompact,
+                    color = amountColor,
+                    maxLines = 1
+                )
+            }
+            if (idx < transactions.lastIndex) {
+                HorizontalDivider(
+                    color = colors.border.copy(alpha = 0.45f),
+                    thickness = 0.75.dp
+                )
+            }
+        }
     }
 }
 

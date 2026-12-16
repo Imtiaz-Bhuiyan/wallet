@@ -55,6 +55,12 @@ object WalletPalette {
     val LightBlueBg = Color(0xFFDFEFFF)
     val LightBlueText = Color(0xFF1A5296)
 
+    // Nothing Bento Kinetic pastel tile fills (independently tuned for Light Mode)
+    val LightBentoMint = Color(0xFFC6F3D7)
+    val LightBentoCoral = Color(0xFFFFD6CF)
+    val LightBentoLavender = Color(0xFFDCD1FF)
+    val LightBentoYellow = Color(0xFFFFEBA8)
+
     val DarkOnBright = Color(0xFF121212)
 
     /**
@@ -97,6 +103,11 @@ data class WalletExtendedColors(
     val highlightText: Color,
     val infoSurface: Color,
     val infoText: Color,
+    val bentoMint: Color,
+    val bentoCoral: Color,
+    val bentoLavender: Color,
+    val bentoYellow: Color,
+    val bentoInk: Color,
     val navBarBg: Color,
     val navBarBorder: Color
 )
@@ -124,6 +135,11 @@ fun darkExtendedColors(accentPreset: AccentPreset, customAccentHex: Long? = null
         highlightText = WalletPalette.DarkYellow,
         infoSurface = Color(0xFF1A283A),
         infoText = WalletPalette.DarkBlue,
+        bentoMint = WalletPalette.DarkMint,
+        bentoCoral = WalletPalette.DarkCoral,
+        bentoLavender = WalletPalette.DarkLavender,
+        bentoYellow = WalletPalette.DarkYellow,
+        bentoInk = WalletPalette.DarkOnBright,
         navBarBg = Color(0xFF1B1B1B),
         navBarBorder = Color(0xFF303030)
     )
@@ -165,6 +181,11 @@ fun lightExtendedColors(accentPreset: AccentPreset, customAccentHex: Long? = nul
         highlightText = WalletPalette.LightYellowText,
         infoSurface = WalletPalette.LightBlueBg,
         infoText = WalletPalette.LightBlueText,
+        bentoMint = WalletPalette.LightBentoMint,
+        bentoCoral = WalletPalette.LightBentoCoral,
+        bentoLavender = WalletPalette.LightBentoLavender,
+        bentoYellow = WalletPalette.LightBentoYellow,
+        bentoInk = WalletPalette.LightTextPrimary,
         navBarBg = Color(0xFFFFFFFF),
         navBarBorder = Color(0xFFE2E1D9)
     )

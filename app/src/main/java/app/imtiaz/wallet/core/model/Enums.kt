@@ -118,8 +118,8 @@ enum class DensityMode(val label: String) {
 
 @Serializable
 enum class AppIconChoice(val label: String, val aliasName: String?) {
-    DEFAULT("Noir Lime", null),
-    LIME("Full Lime", "app.imtiaz.wallet.MainActivityLime"),
+    DEFAULT("Electric Lime", null),
+    LIME("Noir Lime", "app.imtiaz.wallet.MainActivityLime"),
     LAVENDER("Lavender", "app.imtiaz.wallet.MainActivityLavender"),
     MONO("Paper Mono", "app.imtiaz.wallet.MainActivityMono")
 }

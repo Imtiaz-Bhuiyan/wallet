@@ -4,16 +4,17 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Iconic tilted two-layer geometric Wallet mark (Jet Black on Electric Lime / Lavender / Paper) -->
+    <!-- Back folded flap -->
     <path
-        android:fillColor="#101010"
-        android:pathData="M28,36 C28,31.58 31.58,28 36,28 L72,28 C76.42,28 80,31.58 80,36 L80,72 C80,76.42 76.42,80 72,80 L36,80 C31.58,80 28,76.42 28,72 Z" />
+        android:fillColor="#000000"
+        android:pathData="M32.20,70.48 C29.20,70.48 27.50,68.20 27.50,65.78 L27.50,42.14 C27.50,39.40 29.40,37.85 31.41,37.35 L67.90,28.20 C70.95,27.45 72.67,29.55 72.67,32.12 L72.67,36.35 L36.58,45.27 C33.80,45.95 32.20,47.65 32.20,49.66 Z" />
+    <!-- Front wallet body with open right-side U-notch clasp cutout -->
     <path
-        android:fillColor="#F6F6F6"
-        android:pathData="M36,42 L72,42 L72,47 L36,47 Z" />
+        android:fillColor="#000000"
+        android:pathData="M35.02,50.75 C35.02,48.10 36.85,46.60 39.24,46.05 L75.25,38.62 C78.55,37.88 80.50,40.05 80.50,43.24 L80.50,52.94 L67.11,52.94 A6.34,6.34 0 1,0 67.11,65.62 L80.50,65.62 L80.50,67.19 C80.50,69.85 78.65,71.45 76.19,71.98 L40.03,79.40 C36.95,80.08 35.02,78.10 35.02,75.18 Z" />
+    <!-- Clasp button dot -->
     <path
-        android:fillColor="#F6F6F6"
-        android:pathData="M56,54 C56,51.79 57.79,50 60,50 L80,50 L80,64 L60,64 C57.79,64 56,62.21 56,60 Z" />
-    <path
-        android:fillColor="#101010"
-        android:pathData="M62,57 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+        android:fillColor="#000000"
+        android:pathData="M67.27,56.46 A2.82,2.82 0 1,0 67.27,62.10 A2.82,2.82 0 1,0 67.27,56.46 Z" />
 </vector>
