@@ -5,7 +5,7 @@ This project adheres to [Semantic Versioning](https://semver.org/) and increment
 
 ---
 
-## [3.0.0] — Unreleased (Pending Approval)
+## [3.0.0] — 2026-12-17
 ### Financial Integrity & Accounting Core
 - Introduced centralized **`AccountingEngine`** shared across manual entry, edits, imports, captures, recurring rules, undo, analytics, insights, budgets, widgets, PDF reports, and sync:
   - Enforces strict transfer validation at the repository boundary (distinct source/destination accounts, currency matching, explicit cross-currency credited amounts, non-negative transfer fees).
