@@ -25,7 +25,7 @@ Official signed APKs published on [GitHub Releases](https://github.com/Imtiaz-Bh
 You can independently verify any downloaded APK using `apksigner`:
 
 ```bash
-apksigner verify --print-certs wallet-standard-v2.2.1.apk
+apksigner verify --print-certs wallet-standard-v3.0.0.apk
 ```
 
 ## Reporting a Vulnerability

@@ -44,4 +44,4 @@ Both `standard` and `autocapture` share `applicationId = "app.imtiaz.wallet.v2"`
 
 ## Legacy Wallet (`app.imtiaz.wallet`) Compatibility
 
-Because Wallet 2.x uses `applicationId = "app.imtiaz.wallet.v2"` by default, users can install it **side-by-side** alongside any legacy `app.imtiaz.wallet` install without uninstalling first. Export JSON or CSV from the legacy app and import via **More → Import & Export** (`BackupEngine.migrateLegacyV1Json`).
+Because Wallet 2.x/3.x uses `applicationId = "app.imtiaz.wallet.v2"` by default, users can install it **side-by-side** alongside any legacy `app.imtiaz.wallet` install without uninstalling first. Export JSON or CSV from the legacy app and import via **More → Import & Export** (`BackupEngine.migrateLegacyV1Json`).
