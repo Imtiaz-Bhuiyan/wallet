@@ -194,32 +194,12 @@ private fun WalletRootApp(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
-    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val activeAccounts by viewModel.activeAccounts.collectAsStateWithLifecycle()
-    val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
-    val analyticsTxs by viewModel.analyticsTransactions.collectAsStateWithLifecycle()
-    val recentTxs by viewModel.recentTransactions.collectAsStateWithLifecycle()
-    val recentMerchants by viewModel.recentMerchants.collectAsStateWithLifecycle()
-    val budgetStatuses by viewModel.budgetStatuses.collectAsStateWithLifecycle()
-    val goalProgressList by viewModel.goalProgressList.collectAsStateWithLifecycle()
-    val recurringRules by viewModel.recurringRules.collectAsStateWithLifecycle()
-    val categorisationRules by viewModel.categorisationRules.collectAsStateWithLifecycle()
-    val ruleSuggestions by viewModel.ruleSuggestions.collectAsStateWithLifecycle()
-    val bankApps by viewModel.bankApps.collectAsStateWithLifecycle()
-    val capturedItems by viewModel.capturedNotifications.collectAsStateWithLifecycle()
     val pendingCapturesCount by viewModel.pendingCapturesCount.collectAsStateWithLifecycle()
     val templates by viewModel.templates.collectAsStateWithLifecycle()
-    val debts by viewModel.debts.collectAsStateWithLifecycle()
-    val reimbursables by viewModel.reimbursables.collectAsStateWithLifecycle()
-    val importBatches by viewModel.importBatches.collectAsStateWithLifecycle()
-    val backups by viewModel.backups.collectAsStateWithLifecycle()
-    val exchangeRates by viewModel.exchangeRates.collectAsStateWithLifecycle()
-    val activityFilter by viewModel.activityFilter.collectAsStateWithLifecycle()
-    val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
-    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val recentMerchants by viewModel.recentMerchants.collectAsStateWithLifecycle()
     val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
-    val pagedTransactions = viewModel.pagedTransactions.collectAsLazyPagingItems()
 
     // Transaction Editor Sheet state
     var showEditorSheet by remember { mutableStateOf(false) }
@@ -330,6 +310,7 @@ private fun WalletRootApp(
                     exitTransition = { fadeOut() }
                 ) {
                     composable(WalletRoutes.HOME) {
+                        val homeState by viewModel.homeState.collectAsStateWithLifecycle()
                         HomeDashboardScreen(
                             state = homeState,
                             onTogglePrivacy = {
@@ -357,14 +338,20 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.ACTIVITY) {
+                        val pagedTransactions = viewModel.pagedTransactions.collectAsLazyPagingItems()
+                        val activityFilter by viewModel.activityFilter.collectAsStateWithLifecycle()
+                        val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+                        val splitsByTxId by viewModel.allSplitsByTxId.collectAsStateWithLifecycle()
                         ActivityHistoryScreen(
                             pagingItems = pagedTransactions,
                             filter = activityFilter,
                             accounts = allAccounts.map { it.account },
                             categories = categories,
+                            splitsByTxId = splitsByTxId,
                             prefs = prefs,
                             onFilterChange = viewModel::updateActivityFilter,
                             onEditTransaction = { openEditTransaction(it) },
+                            onDuplicateTransaction = viewModel::duplicateTransaction,
                             onDeleteTransaction = viewModel::deleteTransaction,
                             onBulkChangeCategory = viewModel::bulkCategory,
                             onBulkChangeAccount = viewModel::bulkAccount,
@@ -373,10 +360,16 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.ANALYTICS) {
+                        val analyticsTxs by viewModel.analyticsTransactions.collectAsStateWithLifecycle()
+                        val splitsByTxId by viewModel.allSplitsByTxId.collectAsStateWithLifecycle()
+                        val budgetStatuses by viewModel.budgetStatuses.collectAsStateWithLifecycle()
+                        val recurringRules by viewModel.recurringRules.collectAsStateWithLifecycle()
+                        val activityFilter by viewModel.activityFilter.collectAsStateWithLifecycle()
                         AnalyticsScreen(
                             transactions = analyticsTxs,
                             accounts = activeAccounts,
                             categories = categories,
+                            splitsByTxId = splitsByTxId,
                             budgets = budgetStatuses,
                             recurringRules = recurringRules,
                             prefs = prefs,
@@ -396,6 +389,8 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.ACCOUNTS) {
+                        val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+                        val exchangeRates by viewModel.exchangeRates.collectAsStateWithLifecycle()
                         AccountsScreen(
                             accounts = allAccounts,
                             exchangeRates = exchangeRates,
@@ -410,6 +405,9 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.CATEGORIES) {
+                        val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+                        val categorisationRules by viewModel.categorisationRules.collectAsStateWithLifecycle()
+                        val ruleSuggestions by viewModel.ruleSuggestions.collectAsStateWithLifecycle()
                         CategoriesAndRulesScreen(
                             categories = categories,
                             rules = categorisationRules,
@@ -425,6 +423,10 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.AUTO_CAPTURE) {
+                        val bankApps by viewModel.bankApps.collectAsStateWithLifecycle()
+                        val capturedItems by viewModel.capturedNotifications.collectAsStateWithLifecycle()
+                        val categorisationRules by viewModel.categorisationRules.collectAsStateWithLifecycle()
+                        val recentTxs by viewModel.recentTransactions.collectAsStateWithLifecycle()
                         AutoCaptureScreen(
                             bankApps = bankApps,
                             capturedItems = capturedItems,
@@ -436,7 +438,9 @@ private fun WalletRootApp(
                             onBack = { navController.popBackStack() },
                             onUpsertBankApp = viewModel::upsertBankApp,
                             onRemoveBankApp = viewModel::removeBankApp,
-                            onApprove = viewModel::approveCapture,
+                            onApprove = { capId, accId, catId, merch, amt, type, targetAccId, targetAmt, feeMinor ->
+                                viewModel.approveCapture(capId, accId, catId, merch, amt, type, targetAccId, targetAmt, feeMinor)
+                            },
                             onBulkApprove = viewModel::bulkApproveCaptures,
                             onReject = viewModel::rejectCapture,
                             onUndoAutoAdded = viewModel::undoAutoCapture,
@@ -447,6 +451,7 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.BUDGETS) {
+                        val budgetStatuses by viewModel.budgetStatuses.collectAsStateWithLifecycle()
                         BudgetsScreen(
                             statuses = budgetStatuses,
                             categories = categories,
@@ -459,6 +464,7 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.GOALS) {
+                        val goalProgressList by viewModel.goalProgressList.collectAsStateWithLifecycle()
                         SavingsGoalsScreen(
                             goals = goalProgressList,
                             accounts = activeAccounts.map { it.account },
@@ -471,6 +477,7 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.RECURRING) {
+                        val recurringRules by viewModel.recurringRules.collectAsStateWithLifecycle()
                         RecurringScreen(
                             rules = recurringRules,
                             accounts = activeAccounts.map { it.account },
@@ -485,6 +492,9 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.CALENDAR) {
+                        val analyticsTxs by viewModel.analyticsTransactions.collectAsStateWithLifecycle()
+                        val recurringRules by viewModel.recurringRules.collectAsStateWithLifecycle()
+                        val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
                         FinancialCalendarScreen(
                             transactions = analyticsTxs,
                             recurringRules = recurringRules,
@@ -498,6 +508,9 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.IMPORT_EXPORT) {
+                        val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+                        val analyticsTxs by viewModel.analyticsTransactions.collectAsStateWithLifecycle()
+                        val importBatches by viewModel.importBatches.collectAsStateWithLifecycle()
                         ImportExportScreen(
                             accounts = allAccounts.map { it.account },
                             categories = categories,
@@ -515,6 +528,7 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.BACKUPS) {
+                        val backups by viewModel.backups.collectAsStateWithLifecycle()
                         BackupRestoreScreen(
                             backups = backups,
                             prefs = prefs,
@@ -529,6 +543,7 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.CLOUD_SYNC) {
+                        val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
                         CloudSyncScreen(
                             prefs = prefs,
                             uiState = cloudSyncState,
@@ -561,17 +576,38 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.EXTRAS) {
+                        val analyticsTxs by viewModel.analyticsTransactions.collectAsStateWithLifecycle()
+                        val splitsByTxId by viewModel.allSplitsByTxId.collectAsStateWithLifecycle()
+                        val budgetStatuses by viewModel.budgetStatuses.collectAsStateWithLifecycle()
+                        val recurringRules by viewModel.recurringRules.collectAsStateWithLifecycle()
+                        val reimbursables by viewModel.reimbursables.collectAsStateWithLifecycle()
+                        val debts by viewModel.debts.collectAsStateWithLifecycle()
+                        val auditIssues by viewModel.ledgerAuditIssues.collectAsStateWithLifecycle()
                         PersonalisationExtrasScreen(
                             transactions = analyticsTxs,
+                            categories = categories,
+                            splitsByTxId = splitsByTxId,
+                            budgets = budgetStatuses,
+                            recurringRules = recurringRules,
                             reimbursables = reimbursables,
                             debts = debts,
                             templates = templates,
+                            auditIssues = auditIssues,
                             prefs = prefs,
                             onBack = { navController.popBackStack() },
                             onSaveDebt = viewModel::saveDebt,
                             onDeleteDebt = viewModel::deleteDebt,
                             onToggleReimbursed = viewModel::toggleReimbursed,
-                            onDeleteTemplate = viewModel::deleteTemplate
+                            onDeleteTemplate = viewModel::deleteTemplate,
+                            onEditTransaction = { openEditTransaction(it) },
+                            onUpdateReceiptPath = { tx, newPath ->
+                                scope.launch {
+                                    val splits = viewModel.walletRepo.getSplitsForTransaction(tx.id)
+                                    viewModel.saveTransaction(tx.copy(receiptPath = newPath), splits, null, false, tx.categoryId)
+                                }
+                            },
+                            onRefreshAudit = viewModel::refreshLedgerAudit,
+                            onRepairBrokenCategory = viewModel::repairBrokenCategoryLink
                         )
                     }
 
@@ -625,6 +661,7 @@ private fun WalletRootApp(
                     }
 
                     composable(WalletRoutes.UPDATES) {
+                        val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
                         AppUpdatesScreen(
                             prefs = prefs,
                             uiState = updatesState,
@@ -708,7 +745,7 @@ private fun WalletRootApp(
             title = { Text("What's New in Wallet ${BuildConfig.VERSION_NAME}", color = WalletTheme.colors.textPrimary) },
             text = {
                 Text(
-                    "Your database and settings were upgraded safely. Wallet v2.2.0 brings the refreshed Nothing Bento Kinetic UI in Dark & Light modes, the new Electric Lime adaptive app icon, and optional zero-knowledge Google Drive sync — free forever.",
+                    "Your database and settings were upgraded safely. Wallet 3.0 brings unified accounting for transfers, fees, and split transactions, idempotent bank auto-capture, isolated per-account balance trends, faster no-scroll expense entry, selectable monthly reports, local receipt gallery, ledger audit, and uncapped multi-page PDF reports — completely free forever.",
                     color = WalletTheme.colors.textSecondary
                 )
             },

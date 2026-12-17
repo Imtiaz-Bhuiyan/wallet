@@ -61,35 +61,42 @@ class CaptureRepository(private val db: WalletDatabase) {
     suspend fun removeBankApp(config: BankAppConfigEntity) = captureDao.deleteBankApp(config)
     suspend fun clearAllCaptureHistory() = captureDao.deleteAllCaptureHistory()
 
+    companion object {
+        fun evaluateBulkApproveEligibility(
+            item: CapturedNotificationEntity,
+            accountsById: Map<Long, AccountEntity>
+        ): BulkApproveEligibility {
+            if (item.status != CaptureStatus.PENDING) {
+                val why = when (item.status) {
+                    CaptureStatus.NEEDS_CLARIFICATION -> item.reason.ifBlank { "Needs manual review before posting" }
+                    CaptureStatus.DUPLICATE -> "Possible duplicate — review individually"
+                    CaptureStatus.APPROVED, CaptureStatus.AUTO_ADDED -> "Already posted"
+                    CaptureStatus.REJECTED, CaptureStatus.IGNORED -> "Dismissed"
+                    else -> "Not pending"
+                }
+                return BulkApproveEligibility(false, why)
+            }
+            if (item.parsedType == TransactionType.TRANSFER) {
+                return BulkApproveEligibility(false, "Transfer requires confirming both source and destination accounts")
+            }
+            if (item.amountMinor <= 0L) {
+                return BulkApproveEligibility(false, "Invalid transaction amount")
+            }
+            val acc = item.targetAccountId?.let { accountsById[it] }
+            if (acc == null || acc.isArchived) {
+                return BulkApproveEligibility(false, "No confirmed active account linked")
+            }
+            if (!acc.currencyCode.equals(item.currencyCode, ignoreCase = true)) {
+                return BulkApproveEligibility(false, "Currency conflict: alert is ${item.currencyCode}, account is ${acc.currencyCode}")
+            }
+            return BulkApproveEligibility(true)
+        }
+    }
+
     fun evaluateBulkApproveEligibility(
         item: CapturedNotificationEntity,
         accountsById: Map<Long, AccountEntity>
-    ): BulkApproveEligibility {
-        if (item.status != CaptureStatus.PENDING) {
-            val why = when (item.status) {
-                CaptureStatus.NEEDS_CLARIFICATION -> item.reason.ifBlank { "Needs manual review before posting" }
-                CaptureStatus.DUPLICATE -> "Possible duplicate — review individually"
-                CaptureStatus.APPROVED, CaptureStatus.AUTO_ADDED -> "Already posted"
-                CaptureStatus.REJECTED, CaptureStatus.IGNORED -> "Dismissed"
-                else -> "Not pending"
-            }
-            return BulkApproveEligibility(false, why)
-        }
-        if (item.parsedType == TransactionType.TRANSFER) {
-            return BulkApproveEligibility(false, "Transfer requires confirming both source and destination accounts")
-        }
-        if (item.amountMinor <= 0L) {
-            return BulkApproveEligibility(false, "Invalid transaction amount")
-        }
-        val acc = item.targetAccountId?.let { accountsById[it] }
-        if (acc == null || acc.isArchived) {
-            return BulkApproveEligibility(false, "No confirmed active account linked")
-        }
-        if (!acc.currencyCode.equals(item.currencyCode, ignoreCase = true)) {
-            return BulkApproveEligibility(false, "Currency conflict: alert is ${item.currencyCode}, account is ${acc.currencyCode}")
-        }
-        return BulkApproveEligibility(true)
-    }
+    ): BulkApproveEligibility = Companion.evaluateBulkApproveEligibility(item, accountsById)
 
     suspend fun processIncomingNotification(
         notificationKey: String,

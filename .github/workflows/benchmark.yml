@@ -1,0 +1,51 @@
+name: Performance & Macrobenchmark Suite
+
+on:
+  workflow_dispatch:
+
+jobs:
+  room-scale-benchmarks:
+    name: Room 100-50k Scale Benchmarks (JVM / Robolectric)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Run 100 / 1k / 10k / 50k Scale Benchmark Test
+        run: |
+          chmod +x ./gradlew
+          mkdir -p benchmark-results
+          ./gradlew :app:testGithubStandardDebugUnitTest \
+            --tests "app.imtiaz.wallet.RoomDatabaseAndPerformanceTest.benchmarkScale_100_1000_10000_50000_transactions" \
+            --info | tee benchmark-results/room-scale-output.txt
+          grep "BENCHMARK_SCALE=" benchmark-results/room-scale-output.txt > benchmark-results/room-scale-summary.txt
+
+      - name: Archive Room Scale Benchmark Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallet-room-scale-benchmarks
+          path: benchmark-results/
+
+  macrobenchmark-build-check:
+    name: Macrobenchmark Module Compilation Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Compile Benchmark APK & Macrobenchmark Test APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleGithubStandardBenchmark :macrobenchmark:assembleBenchmark

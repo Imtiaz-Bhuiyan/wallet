@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/wallet-icon.png" alt="Wallet App Icon" width="112" height="112" />
+<img src="docs/assets/wallet-icon.png" alt="Wallet Fold App Icon" width="112" height="112" />
 
 # Wallet
 
 **A completely free, offline-first, privacy-focused native Android personal finance app.**
 
-Built from scratch with **Kotlin, Jetpack Compose, Material 3, Room & Jetpack Glance** — combining Nothing OS-inspired dot-matrix details, expressive Bento layouts, and exact integer financial arithmetic.
+Built from scratch with **Kotlin, Jetpack Compose, Material 3, Room, Paging 3 & Jetpack Glance** — combining Nothing OS-inspired dot-matrix details, expressive Bento layouts, and exact integer financial accounting.
 
 <p>
   <a href="https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest">
@@ -31,11 +31,11 @@ Built from scratch with **Kotlin, Jetpack Compose, Material 3, Room & Jetpack Gl
 </p>
 
 <p>
-  <a href="#-download"><strong>Download APK</strong></a> •
+  <a href="#-editions--installation"><strong>Editions & Install</strong></a> •
   <a href="#-screenshots"><strong>Screenshots</strong></a> •
   <a href="#-key-features"><strong>Features</strong></a> •
-  <a href="#-architecture"><strong>Architecture</strong></a> •
-  <a href="docs/CLOUD_SYNC.md"><strong>Encrypted Sync</strong></a> •
+  <a href="#-csv-import--backup-coverage"><strong>CSV & Backups</strong></a> •
+  <a href="#-measured-benchmarks"><strong>Benchmarks</strong></a> •
   <a href="#-build-locally"><strong>Build Locally</strong></a>
 </p>
 
@@ -45,143 +45,136 @@ Built from scratch with **Kotlin, Jetpack Compose, Material 3, Room & Jetpack Gl
 
 ## ✨ Why Wallet?
 
-Most personal finance apps lock basic features behind monthly subscriptions, inject ads, or require cloud accounts that harvest your transaction history. **Wallet does the opposite:**
+- **100% Free Forever** — No subscriptions, no paywalled tiers, no ads, and no artificial limits on accounts, budgets, categories, or transactions.
+- **Offline-First & Local by Default** — Your ledger stays in a local Room SQLite database on your device. Zero analytics SDKs, zero trackers, and zero mandatory accounts.
+- **Reproducible Integer Accounting (`AccountingEngine`)** — Every monetary value is stored in integer minor units (`Long`) with currency-specific precision (`EUR`, `USD`, `JPY`, `KWD`, etc.) and explicit `BigDecimal` conversion boundaries. Transfer fees are counted once in spending, internal transfer principals never inflate income/expenses, and split allocations reconcile identically across budgets, analytics, insights, widgets, exports, and sync.
+- **Honest Privacy & Permissions** — Optional network features (GitHub update checks, ECB/Frankfurter exchange rates, and zero-knowledge encrypted Google Drive sync) are strictly opt-in.
 
-- **100% Free Forever** — No subscriptions, no paywalled tiers, no ads, no artificial limits on accounts, budgets, categories, or transactions.
-- **Offline-First & Private by Default** — Your ledger lives in a local Room SQLite database on your device. Zero analytics SDKs, zero trackers, zero mandatory sign-in.
-- **Exact Financial Math** — Every monetary figure is stored in integer minor units (`Long`) and calculated with `BigDecimal` — never floating-point.
-- **Expressive Native Performance** — Pure Jetpack Compose targeting 60fps / 120Hz scrolling with Paging 3, indexed SQL queries, and tested up to 50,000 transactions.
+---
+
+## 📦 Editions & Installation
+
+Wallet ships two GitHub Releases editions sharing the same package ID (`app.imtiaz.wallet.v2`) and persistent signing certificate (`SHA-1: FF:9F:BC:61:C0:7B:92:BB:0E:25:49:AB:46:F0:3A:DE:E8:09:4C:8E`), plus a Google Play build variant:
+
+| Edition / Variant | Distribution | Notification Listener (`BIND_NOTIFICATION_LISTENER_SERVICE`) | APK Installer Permission (`REQUEST_INSTALL_PACKAGES`) | Recommended For |
+|---|---|---|---|---|
+| **Standard** *(Recommended)* | GitHub Releases | **Omitted** | Included (for in-app verified GitHub updates) | **Most users.** Smooth direct installation without notification-listener Play Protect warnings. Includes every feature except live bank notification reading. |
+| **Auto Capture** | GitHub Releases | **Included** (opt-in via Android Settings) | Included (for in-app verified GitHub updates) | **Power users** who want on-device bank alert capture for LHV, Swedbank, SEB, Revolut, Wise, and Google Wallet. |
+| **Play Standard** | Google Play variant | **Omitted** | **Omitted** (updates via Google Play only) | Future Google Play Store distribution. |
+
+> **Important Security Note:** Never disable Google Play Protect or device security protections to sideload apps. If your device restricts sideloading APKs that declare `NotificationListenerService`, choose the **Standard** edition instead. Both editions share the same database and signing identity, so switching between them preserves your data.
+
+### Supported Update Paths
+- **GitHub Editions (`standard` & `autocapture`):** Built-in updater (**More → App Updates**) fetches public GitHub Release metadata, enforces **strict edition matching** (never silently falls back to the other edition's APK), verifies an exact edition-specific **SHA-256 digest**, checks package name, signing certificate digest, and strictly increasing `versionCode`, then hands off to Android's standard system installer for user confirmation.
+- **Play Variant (`play`):** Omits `REQUEST_INSTALL_PACKAGES` and disables the GitHub APK updater completely.
 
 ---
 
 ## 📱 Screenshots
 
-All screenshots below are real, unedited captures from Wallet running on Android 14 with synthetic demo data in both **Dark Mode** and independently designed **Light Mode**.
+All images below are real Android 14 emulator captures populated with purely synthetic demo data (no personal financial data). *(Baseline v2.2.1 captures shown below; Wallet 3.0 refreshed captures are generated automatically by `.github/workflows/ci.yml` on Android 14 emulator runs.)*
 
 ### Dark Mode (Nothing Bento Kinetic)
 
-| Home Dashboard | Quick Entry Keypad | Activity History | Analytics & Charts |
+| Home Dashboard | Quick Entry Sheet | Activity History | Analytics & Charts |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/home-dark.png" alt="Home Dashboard Dark Mode" width="210" /> | <img src="docs/screenshots/add-transaction-dark.png" alt="Add Transaction Calculator Sheet" width="210" /> | <img src="docs/screenshots/activity-dark.png" alt="Activity History Dark Mode" width="210" /> | <img src="docs/screenshots/analytics-dark.png" alt="Analytics Charts Dark Mode" width="210" /> |
+| <img src="docs/screenshots/home-dark.png" alt="Home Dashboard Dark Mode" width="210" /> | <img src="docs/screenshots/add-transaction-dark.png" alt="Add Transaction Sheet" width="210" /> | <img src="docs/screenshots/activity-dark.png" alt="Activity History Dark Mode" width="210" /> | <img src="docs/screenshots/analytics-dark.png" alt="Analytics Charts Dark Mode" width="210" /> |
 
-### Light Mode, Modules & Local Auto Capture
+### Light Mode, Modules & Auto Capture
 
 | Home Dashboard (Light) | Activity History (Light) | Appearance & Icons | Auto Capture Lab | More Hub |
 | :---: | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/home-light.png" alt="Home Dashboard Light Mode" width="170" /> | <img src="docs/screenshots/activity-light.png" alt="Activity History Light Mode" width="170" /> | <img src="docs/screenshots/appearance-light.png" alt="Appearance & Theme Customisation" width="170" /> | <img src="docs/screenshots/autocapture-dark.png" alt="Local Bank Notification Parser Lab" width="170" /> | <img src="docs/screenshots/more-dark.png" alt="More Modules Bento Grid" width="170" /> |
-
----
-
-## 📦 Download
-
-Signed release APKs are published automatically via GitHub Actions with SHA-256 checksums and built-in in-app updates (**More → App Updates**).
-
-| Edition | APK File | Recommended For |
-|---|---|---|
-| **Standard** *(Recommended)* | [`wallet-standard-v2.2.1.apk`](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest) | **Most users.** Seamless direct Android installation without Google Play Protect notification-listener blocks. Includes every feature except automatic bank notification reading. |
-| **Auto Capture** | [`wallet-autocapture-v2.2.1.apk`](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest) | **Power users.** Adds Android `NotificationListenerService` for local automatic bank notification capture (LHV, Swedbank, SEB, Revolut, Wise, Google Wallet). |
-
-> Both editions share the same application ID (`app.imtiaz.wallet.v2`) and persistent release signing certificate (`SHA-1: FF:9F:BC:61:C0:7B:92:BB:0E:25:49:AB:46:F0:3A:DE:E8:09:4C:8E`), so you can upgrade or switch between them in place without losing any data.
+| <img src="docs/screenshots/home-light.png" alt="Home Dashboard Light Mode" width="170" /> | <img src="docs/screenshots/activity-light.png" alt="Activity History Light Mode" width="170" /> | <img src="docs/screenshots/appearance-light.png" alt="Appearance & Theme Customisation" width="170" /> | <img src="docs/screenshots/autocapture-dark.png" alt="Local Bank Notification Parser Lab" width="170" /> | <img src="docs/screenshots/more-dark.png" alt="More Modules Grid" width="170" /> |
 
 ---
 
 ## 🚀 Key Features
 
-### Core Money Management
-- **Nothing Bento Kinetic Dashboard** — Swipeable account balance carousel with live cubic Bézier sparkline, 2×2 pastel summary cards, local spending insights, privacy mask toggle, and reorderable sections.
-- **Fast Transaction Entry** — Custom bottom sheet with built-in calculator keypad (`+`, `-`, `×`, `÷`), split transactions, templates, tags, reimbursable tracking, receipt photos, and instant snackbar undo.
-- **Unlimited Accounts & Transfers** — Cash, Bank, Debit, Credit, Savings, Digital Wallet, Investment, and Custom accounts; atomic transfers with optional fees, cross-currency conversion (manual or opt-in free ECB/Frankfurter rates), and balance reconciliation.
-- **Budgets, Goals & Recurring Payments** — Daily/weekly/monthly/yearly/custom budgets with rollover and 50/75/90/100% threshold alerts; savings goals with required monthly contribution tracking; WorkManager-backed recurring rules & subscription cost summaries.
-- **Interactive Analytics & Financial Calendar** — Income vs. expenses bars, category donut chart (tap to drill down), balance trend line, daily spending heatmap, top merchants, weekday breakdown, and monthly calendar cashflow map.
+### Money Management & Financial Accuracy
+- **Per-Account Home Carousel** — Each slide computes its own isolated balance, monthly cash flow, balance delta, and true dotted-fill balance trend (including transfers, fees, and adjustments — never inventing fake curves on empty accounts). Multi-currency holdings stay grouped by currency unless an explicit rate exists.
+- **Fast No-Scroll Transaction Entry** — Sticky primary Save bar pinned above keypad/keyboard, calculator keypad where `Done` evaluates and moves focus to Merchant (never silently saves), expandable Details/Splits/Options groups (auto-expanded when editing populated entries), live minor-unit split remainder feedback, `rememberSaveable` draft retention, and discard confirmation.
+- **Complete Atomic Undo** — Undoing a newly created transaction with a recurring rule or template removes only the newly created records; undoing a delete restores the transaction, splits, capture links, and sync state atomically.
+- **Splits, Transfers, Budgets & Ledger Audit** — Split transactions reconcile across budgets, alerts, analytics, insights, widgets, exports, and cloud sync; user-selectable primary Home budget with floor-divided daily allowance + remainder; non-destructive **Ledger Health Audit** (**More → Recap, Receipts & Audit**) inspecting broken links or incomplete transfers before user-confirmed repair.
+- **Unified Scoped Analytics & Monthly Report** — Consistent `7D`/`30D`/`90D`/`YTD`/`1Y`, account, and currency filtering; daily/weekly/active-month bucketing; Income/Expense/Net comparisons with exact date labels and safe zero/negative baselines; tap tooltips + drill-down to Activity; accessible text equivalents; selectable Monthly Report sharing identical `AccountingEngine` calculations.
 
-### Automation, Sync & Privacy
-- **Local Bank Notification Auto Capture** *(Auto Capture edition)* — Real Android `NotificationListenerService` supporting English & Estonian bank formats (LHV, Swedbank, SEB, Revolut, Wise, Google Wallet). Drops OTPs, logins, and declined charges immediately; prevents duplicates across bank + Google Wallet + recurring rules; includes a Review Inbox and live Parser Lab.
-- **Optional Zero-Knowledge Encrypted Google Drive Sync** — End-to-end encrypted (`AES-256-GCM` + `PBKDF2-SHA256`) multi-device sync using Google Drive's private `appDataFolder` scope with Android Keystore passphrase sealing and Last-Write-Wins + delete tombstones. See [docs/CLOUD_SYNC.md](docs/CLOUD_SYNC.md).
-- **On-Device Receipt Scanner** — Offline ML Kit OCR extracting merchant, date, and total with mandatory user review before saving.
-- **Import, Export & Encrypted Backups** — Saldori CSV, Wallet CSV/JSON, custom CSV column-mapping wizard with full batch undo, legacy Wallet v1 migration, printable PDF financial reports, and scheduled SAF encrypted backups.
-- **7 Native Jetpack Glance Widgets** — Small, Medium, Large, Quick Add, Savings Goal, Upcoming Bills, and Daily Allowance widgets that respect privacy mode and theme colours.
-- **Security & Personalisation** — BiometricPrompt + salted PBKDF2 PIN lock, inactivity auto-lock, `FLAG_SECURE` screenshot/recents protection, Dark / Light / AMOLED / System / Dynamic Material You themes, 6 accent presets, and 4 switchable adaptive app icons.
-- **Verified In-App Updater** — Checks public GitHub Releases and verifies SHA-256 checksum, package name, signing certificate digest, and `versionCode` before handing off to Android's system installer.
+### Automation, Receipts, Sync & Privacy
+- **Hardened Auto Capture** *(Auto Capture edition)* — Checks package approval *before* extracting notification extras, drops OTP/login/declined messages immediately, prevents concurrent/restarted double-approvals via `Mutex` + Room transaction, keeps ambiguous transfers/duplicates/currency conflicts out of **Approve All**, and distinguishes genuine repeated purchases using verified transaction references.
+- **Local Receipt Scanner & Gallery** — Offline ML Kit OCR with mandatory review plus a local downsampled **Receipt Gallery** with view, replace, remove, and unavailable-file handling.
+- **Optional Zero-Knowledge Encrypted Google Drive Sync** — End-to-end encrypted (`AES-256-GCM` + `PBKDF2-SHA256`) multi-device sync inside private `appDataFolder` including split allocations and delete tombstones. See [docs/CLOUD_SYNC.md](docs/CLOUD_SYNC.md).
+- **7 Native Jetpack Glance Widgets** — Small, Medium, Large, Quick Add, Savings Goal, Upcoming Bills, and Daily Allowance widgets respecting privacy mode and theme colours.
 
 ---
 
-## 🏗 Architecture
+## 📄 CSV Import & Backup Coverage
 
-Wallet uses **MVVM + Repository Pattern + Unidirectional Data Flow**, with Room as the single source of truth and strict isolation between offline financial logic and opt-in network features.
-
-```mermaid
-flowchart LR
-    UI["Jetpack Compose UI\n(Dark / Light / AMOLED + 7 Glance Widgets)"] <--> VM["WalletAppViewModel\n(StateFlow & Paging 3)"]
-    VM --> Repo["Repositories\n(Wallet • Capture • Backup • CloudSync • Update)"]
-    Repo --> Domain["Pure Kotlin Domain Engines\n(MoneyMath • Budgets • Insights • Parsers • Crypto • Sync Merge)"]
-    Repo --> Room[("Room SQLite v3\n19 Indexed Tables")]
-    Repo --> DS[("Jetpack DataStore\nKeystore-Sealed Prefs")]
-    Workers["WorkManager\n(Recurring • Alerts • Backups • Sync • Updates)"] --> Repo
-    NLS["NotificationListenerService\n(Auto Capture Edition)"] --> Repo
+### Saldori CSV (Supported Directly)
+```csv
+date,time,type,amount,category,account,payment_method,notes
+2026-11-02,12:14,expense,173,Rent,"New account ",card,
+2026-10-29,23:21,expense,1.78,Groceries and Food,"New account ",card,"Milk, bread"
 ```
+Handles UTF-8 BOM, trailing whitespace, quoted fields with embedded commas/newlines, decimal commas, `payment_method`/`payment`, duplicate detection (both in-file and account-scoped against existing rows), ambiguous slash-date diagnostics (`row`, `column`, `rawValue`, `suggestion`), opening balance prompts, and safe batch undo that preserves rows edited after import.
 
-### Project Modules
+### Wallet CSV v3 (Transaction Interchange) vs Full JSON/Encrypted Backup
+- **Wallet CSV v3** (`date,time,type,amount,currency,category,account,target_account,target_amount,target_currency,transfer_fee,payment_method,merchant,notes,tags,external_reference,splits`) uses RFC-4180 quoting (`""` for literal quotes) and preserves transfers, cross-currency credited amounts, fees, signed adjustments, external references, and semicolon-delimited split allocations (`Category:Amount|Note`).
+- **Full JSON / AES-256-GCM Encrypted Backups** preserve the complete relational ledger (accounts, categories, transactions, splits, budgets, goals, contributions, recurring rules, categorisation rules, debts, and preferences) with schema validation, future-schema protection, pre-restore recovery snapshots, and Merge/Replace modes.
+- **Attachment Coverage:** Receipt image files stay privately inside app storage on your device. JSON backups and encrypted Google Drive sync store attachment file paths/metadata, not raw photo bytes.
 
-| Module | Responsibility |
-|---|---|
-| `:app` | Native Kotlin + Jetpack Compose application (`github`/`play` × `standard`/`autocapture` flavors) |
-| `:test-bank-notifier` | Standalone synthetic bank notification generator APK for emulator & device Auto Capture QA |
-| `:macrobenchmark` | AndroidX Macrobenchmark suite measuring cold startup (`StartupTimingMetric`) and frame jank (`FrameTimingMetric`) |
+---
 
-### Tech Stack
+## 📊 Measured Benchmarks
 
-| Category | Technologies |
-|---|---|
-| **UI & Design** | Jetpack Compose, Material 3, Space Grotesk / Inter / Silkscreen bundled fonts, Jetpack Glance |
-| **State & Concurrency** | Kotlin Coroutines, `StateFlow`, Navigation Compose, Paging 3 |
-| **Persistence & Sync** | Room SQLite (schema v3 + migrations), Jetpack DataStore, Google Drive REST v3 (`drive.appdata`) |
-| **Background & System** | WorkManager, `NotificationListenerService`, `BiometricPrompt`, Android Keystore, Storage Access Framework |
-| **On-Device Intelligence** | Google ML Kit Text Recognition (offline OCR), local rule-based categorisation & insights engines |
-| **Quality & Delivery** | JUnit 4, Robolectric, Truth, Compose UI Tests, Android Lint, GitHub Actions CI & Signed Releases |
+Measured locally on **Windows 11 / JDK 17 / Robolectric SDK 34** via `RoomDatabaseAndPerformanceTest.benchmarkScale_100_1000_10000_50000_transactions` (synthetic data, Room in-memory SQLite):
+
+| Scale (Rows) | Batch Insert | Account Balance Agg (Med / p95) | 500-Row Range Query (Med / p95) | Indexed Search (`LIMIT 40`) | Analytics Split Expand | JVM Heap Used |
+|---:|---:|---:|---:|---:|---:|---:|
+| **100** | 182 ms | 8 ms / 11 ms | 13 ms / 13 ms | 3 ms | 13 ms | 102 MB |
+| **1,000** | 1,934 ms | 7 ms / 7 ms | 22 ms / 25 ms | 53 ms | 19 ms | 87 MB |
+| **10,000** | 14,373 ms | 16 ms / 16 ms | 14 ms / 14 ms | 5 ms | 17 ms | 99 MB |
+| **50,000** | 57,866 ms | 57 ms / 58 ms | 13 ms / 13 ms | 5 ms | 14 ms | 113 MB |
+
+> **Honesty Note:** These figures measure Room SQLite query & domain aggregation latency in Robolectric JVM tests, **not** physical-device UI frame jank. Hardware frame-timing benchmarks (`WalletStartupAndScrollBenchmark` in `:macrobenchmark`, targeting `< 5%` janky frames on 50k-row Activity fling) require a connected physical Android device or benchmark runner (see `.github/workflows/benchmark.yml`).
 
 ---
 
 ## 🛠 Build Locally
 
 ### Prerequisites
-- **JDK 17**
-- **Android SDK 35** (`compileSdk = 35`, `minSdk = 26`)
-
-### Commands
+- **JDK 17** and **Android SDK 35** (`compileSdk = 35`, `minSdk = 26`)
 
 ```bash
-# Clone the repository
 git clone https://github.com/Imtiaz-Bhuiyan/wallet-native-android.git
 cd wallet-native-android
 
-# Run all unit, parser, CSV, encryption, migration, cloud sync & 50k-row scale tests
+# Run all 44 unit, accounting, regression, parser, CSV, backup, sync & 50k scale tests across both editions
 ./gradlew :app:testGithubStandardDebugUnitTest :app:testGithubAutocaptureDebugUnitTest
 
 # Run Android Lint across both editions
 ./gradlew :app:lintGithubStandardDebug :app:lintGithubAutocaptureDebug
 
-# Build debug APKs + synthetic bank notifier APK
-./gradlew :app:assembleGithubStandardDebug :app:assembleGithubAutocaptureDebug :test-bank-notifier:assembleDebug
-
-# Build signed release APKs (requires keystore env vars — see docs/RELEASE_AND_SIGNING.md)
-./gradlew :app:assembleGithubStandardRelease :app:assembleGithubAutocaptureRelease
+# Build GitHub Standard, GitHub AutoCapture, Play Standard & Synthetic Bank Notifier debug APKs
+./gradlew :app:assembleGithubStandardDebug :app:assembleGithubAutocaptureDebug :app:assemblePlayStandardDebug :test-bank-notifier:assembleDebug
 ```
+
+### Troubleshooting
+- **Auto Capture not detecting alerts:** Confirm you installed the **Auto Capture** edition (Standard intentionally omits the listener service), enabled Notification Access in Android Settings, added your bank app under **Auto Capture → Apps**, and mapped it to an account matching the alert's currency.
+- **Google Drive Sync returns OAuth error:** Verify your Google Cloud Android OAuth client matches package `app.imtiaz.wallet.v2` and your APK's SHA-1 fingerprint (see [docs/CLOUD_SYNC.md](docs/CLOUD_SYNC.md)).
+- **CSV row flagged as ambiguous date:** Use ISO dates (`YYYY-MM-DD`) when day and month are both `<= 12` (e.g., `03/04/2026`).
 
 ---
 
 ## 📚 Documentation
 
-- **[Architecture & Database Design](docs/ARCHITECTURE.md)** — Layer separation, Room schema v3, flavor matrix, and legacy Wallet v1 migration
-- **[Optional Encrypted Cloud Sync](docs/CLOUD_SYNC.md)** — Zero-knowledge AES-256-GCM design and free 3-minute Google Cloud OAuth setup
-- **[Adding Bank Notification Parsers](docs/BANK_PARSERS.md)** — Extending Auto Capture for new banks and languages
-- **[Signing Keys, CI & Automated Releases](docs/RELEASE_AND_SIGNING.md)** — Persistent keystore management, GitHub Actions secrets, and update verification
-- **[Security & Privacy Policy](SECURITY.md)** — Cryptographic specs, signing certificate fingerprints, and vulnerability disclosure
-- **[Changelog](CHANGELOG.md)** — Full semantic release history
-- **[Contributing Guide](CONTRIBUTING.md)** — Guidelines, tests, and PR checklist
+- **[Architecture & Database Design](docs/ARCHITECTURE.md)**
+- **[Optional Encrypted Cloud Sync](docs/CLOUD_SYNC.md)**
+- **[Adding Bank Notification Parsers](docs/BANK_PARSERS.md)**
+- **[Signing Keys, CI & Automated Releases](docs/RELEASE_AND_SIGNING.md)**
+- **[Wallet 3.0 Implementation Checklist](docs/WALLET_3_0_CHECKLIST.md)**
+- **[Security & Privacy Policy](SECURITY.md)** • **[Changelog](CHANGELOG.md)** • **[Contributing](CONTRIBUTING.md)**
 
 ---
 
 ## 📄 License
 
-Distributed under the **MIT License** — see [LICENSE](LICENSE) for details.  
-Built with care by [Ahamed Imtiaz Bhuiyan](https://imtiazbhuiyan.com).
+Distributed under the **MIT License** — see [LICENSE](LICENSE).  
+Built by [Ahamed Imtiaz Bhuiyan](https://imtiazbhuiyan.com).

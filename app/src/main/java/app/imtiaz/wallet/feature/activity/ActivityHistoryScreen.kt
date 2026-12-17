@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,6 +22,7 @@ import androidx.paging.compose.LazyPagingItems
 import app.imtiaz.wallet.core.database.entity.AccountEntity
 import app.imtiaz.wallet.core.database.entity.CategoryEntity
 import app.imtiaz.wallet.core.database.entity.TransactionEntity
+import app.imtiaz.wallet.core.database.entity.TransactionSplitEntity
 import app.imtiaz.wallet.core.designsystem.components.*
 import app.imtiaz.wallet.core.designsystem.theme.WalletTextStyles
 import app.imtiaz.wallet.core.designsystem.theme.WalletTheme
@@ -55,9 +58,11 @@ fun ActivityHistoryScreen(
     filter: TransactionFilter,
     accounts: List<AccountEntity>,
     categories: List<CategoryEntity>,
+    splitsByTxId: Map<Long, List<TransactionSplitEntity>> = emptyMap(),
     prefs: UserPreferences,
     onFilterChange: (TransactionFilter) -> Unit,
     onEditTransaction: (TransactionEntity) -> Unit,
+    onDuplicateTransaction: (TransactionEntity) -> Unit = {},
     onDeleteTransaction: (TransactionEntity) -> Unit,
     onBulkChangeCategory: (List<Long>, Long?) -> Unit,
     onBulkChangeAccount: (List<Long>, Long) -> Unit,
@@ -69,17 +74,23 @@ fun ActivityHistoryScreen(
     val moneyConfig = prefs.moneyFormatConfig()
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
     val categoriesById = remember(categories) { categories.associateBy { it.id } }
+    val listState = rememberLazyListState()
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    var selectedQuickRange by remember { mutableStateOf(QuickDateRange.ALL) }
+    var selectedQuickRangeName by rememberSaveable { mutableStateOf(QuickDateRange.ALL.name) }
+    val selectedQuickRange = remember(selectedQuickRangeName) {
+        runCatching { QuickDateRange.valueOf(selectedQuickRangeName) }.getOrDefault(QuickDateRange.ALL)
+    }
     var showFilterSheet by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkCategorySheet by remember { mutableStateOf(false) }
     var showBulkAccountSheet by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
     val zone = ZoneId.systemDefault()
 
     fun applyQuickRange(range: QuickDateRange) {
-        selectedQuickRange = range
+        selectedQuickRangeName = range.name
         val today = LocalDate.now()
         val firstDay = if (prefs.weekStartsMonday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY
         val bounds: Pair<LocalDate?, LocalDate?> = when (range) {
@@ -132,10 +143,7 @@ fun ActivityHistoryScreen(
                     IconButton(onClick = { showBulkAccountSheet = true }) {
                         Icon(Icons.Outlined.AccountBalanceWallet, "Bulk account", tint = colors.textPrimary)
                     }
-                    IconButton(onClick = {
-                        onBulkDelete(selectedIds.toList())
-                        selectedIds = emptySet()
-                    }) {
+                    IconButton(onClick = { showBulkDeleteConfirm = true }) {
                         Icon(Icons.Outlined.Delete, "Bulk delete", tint = colors.expenseText)
                     }
                     IconButton(onClick = { selectedIds = emptySet() }) {
@@ -215,17 +223,19 @@ fun ActivityHistoryScreen(
                     title = "No matching transactions",
                     subtitle = "Try clearing your filters or record a new transaction.",
                     icon = Icons.Outlined.SearchOff,
+                    showMascot = prefs.pixelMascotEnabled,
                     actionLabel = "Reset filters",
                     onAction = {
-                        selectedQuickRange = QuickDateRange.ALL
+                        selectedQuickRangeName = QuickDateRange.ALL.name
                         onFilterChange(TransactionFilter())
                     }
                 )
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = spacing.md, end = spacing.md, bottom = 112.dp),
+                contentPadding = PaddingValues(start = spacing.md, end = spacing.md, bottom = 124.dp + navBarBottomPadding),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(
@@ -292,6 +302,22 @@ fun ActivityHistoryScreen(
                         }
                     ) {
                         val isSelected = tx.id in selectedIds
+                        var showRowMenu by remember(tx.id) { mutableStateOf(false) }
+                        val txSplits = splitsByTxId[tx.id].orEmpty()
+                        val splitPortionLabel = remember(txSplits, filter.categoryId, categoriesById, moneyConfig) {
+                            when {
+                                txSplits.isEmpty() -> null
+                                filter.categoryId != null -> {
+                                    val matchingMinor = txSplits.filter { it.categoryId == filter.categoryId }.sumOf { it.amountMinor }
+                                    val catName = categoriesById[filter.categoryId]?.name ?: "Category"
+                                    if (matchingMinor > 0L) {
+                                        "${MoneyMath.format(matchingMinor, tx.currencyCode, moneyConfig)} in $catName (of ${MoneyMath.format(tx.amountMinor, tx.currencyCode, moneyConfig)} split)"
+                                    } else null
+                                }
+                                else -> "Split across ${txSplits.size} categories"
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -315,6 +341,49 @@ fun ActivityHistoryScreen(
                                 use24Hour = prefs.use24HourTime,
                                 moneyConfig = moneyConfig,
                                 selected = isSelected,
+                                splitPortionLabel = splitPortionLabel,
+                                trailingAction = {
+                                    Box {
+                                        IconButton(onClick = { showRowMenu = true }) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.MoreVert,
+                                                contentDescription = "Transaction actions",
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showRowMenu,
+                                            onDismissRequest = { showRowMenu = false },
+                                            containerColor = colors.elevated
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Edit", color = colors.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = colors.textPrimary) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    onEditTransaction(tx)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Duplicate", color = colors.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = colors.textPrimary) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    onDuplicateTransaction(tx)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", color = colors.expenseText) },
+                                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = colors.expenseText) },
+                                                onClick = {
+                                                    showRowMenu = false
+                                                    onDeleteTransaction(tx)
+                                                }
+                                            )
+                                        }
+                                    }
+                                },
                                 onClick = {
                                     if (selectedIds.isNotEmpty()) {
                                         selectedIds = if (isSelected) selectedIds - tx.id else selectedIds + tx.id
@@ -341,7 +410,7 @@ fun ActivityHistoryScreen(
                 showFilterSheet = false
             },
             onReset = {
-                selectedQuickRange = QuickDateRange.ALL
+                selectedQuickRangeName = QuickDateRange.ALL.name
                 onFilterChange(TransactionFilter())
                 showFilterSheet = false
             },
@@ -361,6 +430,34 @@ fun ActivityHistoryScreen(
                 selectedIds = emptySet()
             },
             onDismiss = { showBulkCategorySheet = false }
+        )
+    }
+
+    if (showBulkDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            containerColor = colors.card,
+            title = { Text("Delete ${selectedIds.size} transactions?", color = colors.textPrimary) },
+            text = {
+                Text(
+                    "This will remove ${selectedIds.size} selected entries and update affected account balances.",
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onBulkDelete(selectedIds.toList())
+                        selectedIds = emptySet()
+                        showBulkDeleteConfirm = false
+                    }
+                ) { Text("Delete", color = colors.expenseText) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
         )
     }
 

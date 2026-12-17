@@ -47,13 +47,14 @@ git push origin v2.0.0
 ## 4. How In-App Auto Updates Verify Safety
 
 1. Wallet queries public GitHub Releases (no embedded private tokens).
-2. Compares `versionCode > BuildConfig.VERSION_CODE` and channel (`Stable` vs `Beta`).
-3. Downloads the APK to app cache with progress tracking.
-4. Verifies:
+2. Compares `versionCode > BuildConfig.VERSION_CODE`, release channel (`Stable` vs `Beta`), and **strictly matches the installed edition** (`standard` vs `autocapture`) — never falling back to the other edition's APK.
+3. Requires a valid 64-hex edition-specific SHA-256 digest before downloading.
+4. Downloads to a temporary file in app cache with progress tracking and atomic rename.
+5. Verifies:
    - Exact **SHA-256 checksum**
    - Exact **package name** match
    - Exact **signing certificate digest** match against the installed app
    - Strictly newer **`versionCode`**
-5. Launches Android's standard `ACTION_VIEW` package installer via `FileProvider` (user confirms installation as required by Android).
+6. Launches Android's standard `ACTION_VIEW` package installer via `FileProvider` (user confirms installation as required by Android).
 
-For future Google Play distribution, build the `play` flavor (`./gradlew :app:bundlePlayRelease`), which disables the GitHub APK updater and uses Google Play Core In-App Updates.
+For future Google Play distribution, build the `play` flavor (`./gradlew :app:bundlePlayStandardRelease`), which removes `REQUEST_INSTALL_PACKAGES` via `app/src/play/AndroidManifest.xml` and disables the GitHub APK self-update path.
