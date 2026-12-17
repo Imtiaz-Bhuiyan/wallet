@@ -158,11 +158,18 @@ class WalletInstrumentedUiTest {
             )
         }
 
+        fun runShellSync(cmd: String): String {
+            val pfd = instrumentation.uiAutomation.executeShellCommand(cmd)
+            return pfd.fileDescriptor.let { fd ->
+                java.io.FileInputStream(fd).bufferedReader().use { it.readText() }
+            }.also { pfd.close() }
+        }
+
         // Grant POST_NOTIFICATIONS to the synthetic bank notifier on Android 13/14+ and enable Wallet's NotificationListenerService
-        instrumentation.uiAutomation.executeShellCommand("pm grant app.imtiaz.testbanknotifier android.permission.POST_NOTIFICATIONS").close()
-        instrumentation.uiAutomation.executeShellCommand("appops set app.imtiaz.testbanknotifier POST_NOTIFICATION allow").close()
+        runShellSync("pm grant app.imtiaz.testbanknotifier android.permission.POST_NOTIFICATIONS")
+        runShellSync("appops set app.imtiaz.testbanknotifier POST_NOTIFICATION allow")
         val comp = "${instrumentation.targetContext.packageName}/app.imtiaz.wallet.service.WalletNotificationListenerService"
-        instrumentation.uiAutomation.executeShellCommand("cmd notification allow_listener $comp").close()
+        runShellSync("cmd notification allow_listener $comp")
 
         // Wait up to 8 seconds for Android to bind WalletNotificationListenerService
         val bindDeadline = System.currentTimeMillis() + 8_000L
@@ -176,23 +183,25 @@ class WalletInstrumentedUiTest {
             app.imtiaz.wallet.service.WalletNotificationListenerService.isConnected.value
         )
 
-        // 1. Send OTP (must be dropped without saving) — pass --include-stopped-packages so newly installed notifier wakes on Android 14
-        instrumentation.uiAutomation.executeShellCommand(
-            "am broadcast --include-stopped-packages -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
-                "--ei id 9001 --es title 'LHV' --es text 'Your verification code is 918273. Do not share.'"
-        ).close()
+        fun sendSyntheticAlert(id: Int, title: String, text: String) {
+            val intent = android.content.Intent("app.imtiaz.testbanknotifier.POST_NOTIFICATION").apply {
+                setClassName("app.imtiaz.testbanknotifier", "app.imtiaz.testbanknotifier.PostBankNotificationReceiver")
+                addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                putExtra("id", id)
+                putExtra("title", title)
+                putExtra("text", text)
+            }
+            instrumentation.targetContext.sendBroadcast(intent)
+        }
+
+        // 1. Send OTP (must be dropped without saving)
+        sendSyntheticAlert(9001, "LHV", "Your verification code is 918273. Do not share.")
         Thread.sleep(350)
         // 2. Send Declined card alert (must NOT create a ledger transaction)
-        instrumentation.uiAutomation.executeShellCommand(
-            "am broadcast --include-stopped-packages -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
-                "--ei id 9002 --es title 'LHV' --es text 'Payment of EUR 19.99 at Wolt declined'"
-        ).close()
+        sendSyntheticAlert(9002, "LHV", "Payment of EUR 19.99 at Wolt declined")
         Thread.sleep(350)
         // 3. Send valid approved bank payment (must be captured into Room DB)
-        instrumentation.uiAutomation.executeShellCommand(
-            "am broadcast --include-stopped-packages -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
-                "--ei id 9003 --es title 'LHV' --es text 'Card payment of EUR 12.50 at Rimi Ref:CI-TEST-300'"
-        ).close()
+        sendSyntheticAlert(9003, "LHV", "Card payment of EUR 12.50 at Rimi Ref:CI-TEST-300")
 
         // Wait up to 12 seconds for real NotificationListenerService to persist the Rimi capture
         val deadline = System.currentTimeMillis() + 12_000L

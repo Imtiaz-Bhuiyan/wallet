@@ -72,7 +72,7 @@ Wallet ships two GitHub Releases editions sharing the same package ID (`app.imti
 
 ## 📱 Screenshots
 
-All images below are real Android 14 emulator captures populated with purely synthetic demo data (no personal financial data). *(Baseline v2.2.1 captures shown below; Wallet 3.0 refreshed captures are generated automatically by `.github/workflows/ci.yml` on Android 14 emulator runs.)*
+All images below are real, unedited **Wallet 3.0** captures running on Android 14 (API 34) with purely synthetic demo data in both **Dark Mode** and independently tuned **Light Mode**.
 
 ### Dark Mode (Nothing Bento Kinetic)
 
