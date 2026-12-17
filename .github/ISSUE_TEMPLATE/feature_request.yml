@@ -1,0 +1,39 @@
+name: Feature Request
+description: Suggest a new feature, chart, widget, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Wallet is **free forever, offline-first, and privacy-focused** (no subscriptions, ads, or paid APIs). Keep suggestions aligned with those principles!
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or pain point would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working in Wallet.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area of App
+      options:
+        - Home Dashboard / UI
+        - Transactions & Activity
+        - Accounts & Transfers
+        - Budgets / Goals / Recurring
+        - Analytics & Calendar
+        - Auto Capture & Rules
+        - Cloud Sync / Backups / Import-Export
+        - Home Screen Widgets
+        - Other
+    validations:
+      required: true

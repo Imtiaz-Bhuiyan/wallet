@@ -1,0 +1,33 @@
+name: Bank Notification Parser Request
+description: Submit anonymized bank notification formats for Auto Capture support
+title: "[Parser]: "
+labels: ["auto-capture", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **Privacy Notice:** Replace real merchant names, balances, card last-4 digits, and personal names with fake synthetic values before submitting. **Never post real OTPs or account numbers.**
+  - type: input
+    id: bank
+    attributes:
+      label: Bank / Payment App Name & Package ID
+      placeholder: "e.g. LHV (ee.lhv.mobile) or N26 (de.number26.android)"
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Notification Language(s)
+      placeholder: "e.g. English, Estonian, German"
+    validations:
+      required: true
+  - type: textarea
+    id: samples
+    attributes:
+      label: Anonymized Sample Notifications
+      description: Paste 2–5 realistic anonymized examples (card payment, incoming transfer, refund, and declined/OTP if different).
+      placeholder: |
+        Title: Example Bank
+        Body: Card payment of EUR 12.50 at Sample Store. Balance: 400.00 EUR
+    validations:
+      required: true

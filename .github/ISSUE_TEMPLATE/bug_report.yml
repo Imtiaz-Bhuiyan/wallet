@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a crash, visual glitch, calculation bug, or sync/update issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! **Never paste real bank account numbers, card numbers, OTPs, or personal financial statements.**
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Wallet Edition
+      options:
+        - Standard (`wallet-standard-vX.Y.Z.apk`)
+        - Auto Capture (`wallet-autocapture-vX.Y.Z.apk`)
+        - Local Debug Build
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      placeholder: "e.g. v2.2.1 (Build 20201)"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device & Android Version
+      placeholder: "e.g. Samsung Galaxy S24, Android 15 (One UI 7)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots (optional — redact any personal balances)
+      description: Drag and drop screenshots if helpful.

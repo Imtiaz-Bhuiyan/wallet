@@ -2,29 +2,45 @@
 
 ## Layer Separation
 
+Wallet follows **MVVM + Unidirectional Data Flow (UDF)** with a strict single source of truth in Room SQLite and clear separation between offline financial logic and opt-in network components:
+
 1. **Core (`app.imtiaz.wallet.core`)**
-   - `model/`: Exact minor-unit `Long` monetary arithmetic (`MoneyMath`) + `BigDecimal` expression evaluator + `CurrencyCatalog`.
-   - `designsystem/`: Custom Material 3 palette (Dark, Light, AMOLED, Custom Accent, Optional Dynamic Android Colors), bundled open-source fonts (`Space Grotesk`, `Inter`, `Silkscreen`), reusable Bento cards, custom themed pickers, calculator keypad, and WCAG AA contrast utilities.
-   - `database/`: Room database (`WalletDatabase`, schema v2 with exported JSON schemas and tested `MIGRATION_1_2`) across 18 normalized tables with SQLite indexes for 50,000+ transactions and `PagingSource` queries.
-   - `preferences/`: Jetpack DataStore preferences for theme, formatting, privacy, backup schedule, and update channels.
-   - `security/`: PBKDF2WithHmacSHA256 salted PIN hashing, AES-256-GCM authenticated backup encryption, Android Keystore AES key helper, SHA-256 verification.
+   - `model/`: Exact minor-unit `Long` monetary arithmetic (`MoneyMath`), `BigDecimal` expression evaluator, `CurrencyCatalog`, and domain enums (`ThemeMode`, `AccentPreset`, `CloudSyncMode`, `AppIconChoice`).
+   - `designsystem/`: Custom Material 3 palette (**Nothing Bento Kinetic** Dark, independently tuned Light, AMOLED Black, Custom Accents, Optional Dynamic Android Colors), bundled open-source fonts (`Space Grotesk`, `Inter`, `Silkscreen`), Bento cards, custom themed pickers, calculator keypad, and WCAG AA contrast helpers.
+   - `database/`: Room database (`WalletDatabase`, **schema v3** with exported JSON schemas and tested `MIGRATION_1_2` + `MIGRATION_2_3`) across 19 normalized tables (`accounts`, `categories`, `transactions`, `transaction_splits`, `budgets`, `savings_goals`, `goal_contributions`, `recurring_rules`, `recurring_price_history`, `categorisation_rules`, `merchant_corrections`, `bank_app_configs`, `captured_notifications`, `transaction_templates`, `import_batches`, `backup_records`, `exchange_rates`, `debt_entries`, `sync_tombstones`) with indexed queries for 50,000+ transactions and Paging 3 support.
+   - `preferences/`: Jetpack DataStore preferences for appearance, formatting, privacy, backup schedule, cloud sync settings, and update channels.
+   - `security/`: Salted `PBKDF2WithHmacSHA256` PIN hashing, `AES-256-GCM` authenticated backup/sync encryption, Android Keystore AES key sealing (`sealWithKeystore` / `unsealWithKeystore`), and SHA-256 APK verification.
 
 2. **Domain (`app.imtiaz.wallet.domain`)**
-   - Pure Kotlin deterministic engines: `BalanceAndBudgetEngine`, `InsightsEngine`, `NotificationParserEngine`, `DuplicateDetector`, `CategorisationEngine`, `CsvImportExportEngine`, `BackupEngine`, `ReceiptOcrParser`, `UpdateVerifier`.
+   - Pure Kotlin, zero-Android-dependency engines:
+     - `BalanceAndBudgetEngine`
+     - `InsightsEngine`
+     - `NotificationParserEngine` & `DuplicateDetector`
+     - `CategorisationEngine`
+     - `CsvImportExportEngine`
+     - `BackupEngine`
+     - `CloudSyncEngine` (AES-256-GCM envelope crypto + deterministic Last-Write-Wins & Tombstone merge)
+     - `ReceiptOcrParser`
+     - `UpdateVerifier`
 
-3. **Data & Services (`data/repository/`, `service/`, `widget/`)**
-   - `WalletRepository`, `CaptureRepository`, `BackupRepository`, `UpdateRepository`, `ExchangeRateRepository`.
-   - `WalletNotificationListenerService` (real independent Android notification listener).
-   - WorkManager workers: `RecurringTransactionsWorker`, `BudgetAlertWorker`, `ScheduledBackupWorker`, `AppUpdateCheckWorker`.
-   - 7 Jetpack Glance home screen widgets refreshed automatically on data changes.
+3. **Data, Services & Widgets (`data/repository/`, `service/`, `widget/`)**
+   - Repositories: `WalletRepository`, `CaptureRepository`, `BackupRepository`, `CloudSyncRepository`, `UpdateRepository`, `ExchangeRateRepository`.
+   - `WalletNotificationListenerService` (included in `autocapture` edition; cleanly stripped from `standard` edition via flavor manifest).
+   - WorkManager workers: `RecurringTransactionsWorker`, `BudgetAlertWorker`, `ScheduledBackupWorker`, `CloudSyncWorker`, `AppUpdateCheckWorker`.
+   - 7 Jetpack Glance home screen widgets refreshed automatically after local edits or cloud sync pulls.
 
 4. **Features (`feature/`)**
-   - Unidirectional data flow via `WalletAppViewModel` (`StateFlow` + `PagingData`) and Jetpack Compose screens.
+   - Single reactive `WalletAppViewModel` exposing `StateFlow` & `PagingData` streams to Jetpack Compose screens with adaptive navigation (`WalletFloatingBottomBar` on phones, `WalletAdaptiveNavRail` on tablets/landscape `>= 600dp`).
+
+## Dual Edition Flavor Matrix
+
+Gradle builds combine two product flavor dimensions (`distribution` × `edition`):
+
+- `distribution`: `github` (in-app SHA-256 verified GitHub Releases updater) vs `play` (Google Play distribution variant).
+- `edition`: `standard` (seamless sideload without `BIND_NOTIFICATION_LISTENER_SERVICE`) vs `autocapture` (full local bank notification listener).
+
+Both `standard` and `autocapture` share `applicationId = "app.imtiaz.wallet.v2"` and the exact same release signing certificate so users can switch editions in place without losing data.
 
 ## Legacy Wallet (`app.imtiaz.wallet`) Compatibility
 
-Because the original WebView-based Wallet (`app.imtiaz.wallet`) signing keystore is not stored on this machine, Wallet 2.0 uses `applicationId = "app.imtiaz.wallet.v2"` by default so users can install Wallet 2.0 **side-by-side** without uninstalling the previous app first.
-
-Users can export JSON or CSV from the old app and import it via **More → Import & Export → Wallet v1/v2 JSON** (or **Backups → Restore File**), where `BackupEngine.migrateLegacyV1Json` safely maps accounts, categories, opening balances, and transactions into Room.
-
-If the original release keystore is later supplied, you can build with `-PwalletAppId=app.imtiaz.wallet` to preserve the original package ID.
+Because Wallet 2.x uses `applicationId = "app.imtiaz.wallet.v2"` by default, users can install it **side-by-side** alongside any legacy `app.imtiaz.wallet` install without uninstalling first. Export JSON or CSV from the legacy app and import via **More → Import & Export** (`BackupEngine.migrateLegacyV1Json`).
