@@ -202,56 +202,132 @@ class BackupRepository(
                 if (payload.templates.isNotEmpty()) db.extrasDao().insertAllTemplates(payload.templates)
                 if (payload.debts.isNotEmpty()) db.extrasDao().insertAllDebts(payload.debts)
             } else {
-                // Safe MERGE: remap IDs to avoid colliding with existing records
+                // Safe MERGE: remap all parent/child IDs, distinguish same-name accounts in different currencies,
+                // deduplicate by syncUuid + signature, and preserve splits, budgets, goals, rules, templates & debts!
                 val existingAccounts = db.accountDao().getAllAccountsSync()
-                val accNameToId = existingAccounts.associate { it.name.trim().lowercase() to it.id }.toMutableMap()
+                val accKeyToId = existingAccounts.associate {
+                    "${it.name.trim().lowercase()}|${it.currencyCode.trim().uppercase()}" to it.id
+                }.toMutableMap()
+                val accUuidToId = existingAccounts.associate { it.syncUuid to it.id }.toMutableMap()
                 val oldToNewAcc = mutableMapOf<Long, Long>()
                 payload.accounts.forEach { acc ->
-                    val key = acc.name.trim().lowercase()
-                    val mapped = accNameToId[key] ?: db.accountDao().insert(acc.copy(id = 0)).also { accNameToId[key] = it }
+                    val key = "${acc.name.trim().lowercase()}|${acc.currencyCode.trim().uppercase()}"
+                    val mapped = accUuidToId[acc.syncUuid]
+                        ?: accKeyToId[key]
+                        ?: db.accountDao().insert(acc.copy(id = 0)).also {
+                            accKeyToId[key] = it
+                            accUuidToId[acc.syncUuid] = it
+                        }
                     oldToNewAcc[acc.id] = mapped
                 }
 
                 val existingCats = db.categoryDao().getAllSync()
                 val catKeyToId = existingCats.associate { "${it.name.trim().lowercase()}|${it.type.name}" to it.id }.toMutableMap()
+                val catUuidToId = existingCats.associate { it.syncUuid to it.id }.toMutableMap()
                 val oldToNewCat = mutableMapOf<Long, Long>()
                 payload.categories.forEach { cat ->
                     val key = "${cat.name.trim().lowercase()}|${cat.type.name}"
-                    val mapped = catKeyToId[key] ?: db.categoryDao().insert(cat.copy(id = 0)).also { catKeyToId[key] = it }
+                    val mapped = catUuidToId[cat.syncUuid]
+                        ?: catKeyToId[key]
+                        ?: db.categoryDao().insert(cat.copy(id = 0)).also {
+                            catKeyToId[key] = it
+                            catUuidToId[cat.syncUuid] = it
+                        }
                     oldToNewCat[cat.id] = mapped
                 }
 
-                val defaultAcc = accNameToId.values.firstOrNull() ?: 1L
                 val existingTxs = db.transactionDao().getAllSync()
+                val existingTxUuids = existingTxs.map { it.syncUuid }.toMutableSet()
                 val existingFingerprints = existingTxs.map {
-                    "${it.timestampEpochMs}|${it.amountMinor}|${it.currencyCode}|${it.type.name}|${it.merchant.lowercase()}"
-                }.toSet()
+                    "${it.timestampEpochMs}|${it.amountMinor}|${it.currencyCode}|${it.type.name}|${it.accountId}|${it.targetAccountId}|${it.merchant.lowercase()}"
+                }.toMutableSet()
+                val splitsByOldTx = payload.splits.groupBy { it.transactionId }
+                val oldToNewTx = mutableMapOf<Long, Long>()
 
-                val toInsert = payload.transactions.mapNotNull { tx ->
-                    val fp = "${tx.timestampEpochMs}|${tx.amountMinor}|${tx.currencyCode}|${tx.type.name}|${tx.merchant.lowercase()}"
-                    if (fp in existingFingerprints) null
-                    else tx.copy(
+                for (tx in payload.transactions) {
+                    val mappedAcc = oldToNewAcc[tx.accountId] ?: continue
+                    val mappedTargetAcc = tx.targetAccountId?.let { oldToNewAcc[it] }
+                    val fp = "${tx.timestampEpochMs}|${tx.amountMinor}|${tx.currencyCode}|${tx.type.name}|$mappedAcc|$mappedTargetAcc|${tx.merchant.lowercase()}"
+                    if (tx.syncUuid in existingTxUuids || fp in existingFingerprints) continue
+
+                    val newTxId = db.transactionDao().insert(
+                        tx.copy(
+                            id = 0,
+                            accountId = mappedAcc,
+                            targetAccountId = mappedTargetAcc,
+                            categoryId = tx.categoryId?.let { oldToNewCat[it] }
+                        )
+                    )
+                    oldToNewTx[tx.id] = newTxId
+                    existingTxUuids.add(tx.syncUuid)
+                    existingFingerprints.add(fp)
+
+                    val childSplits = splitsByOldTx[tx.id].orEmpty().mapNotNull { sp ->
+                        val newCat = oldToNewCat[sp.categoryId] ?: return@mapNotNull null
+                        sp.copy(id = 0, transactionId = newTxId, categoryId = newCat)
+                    }
+                    if (childSplits.isNotEmpty()) {
+                        db.transactionSplitDao().insertAll(childSplits)
+                    }
+                }
+
+                val existingBudgetUuids = db.budgetDao().getAllSync().map { it.syncUuid }.toSet()
+                val newBudgets = payload.budgets.filter { it.syncUuid !in existingBudgetUuids }.map {
+                    it.copy(
                         id = 0,
-                        accountId = oldToNewAcc[tx.accountId] ?: defaultAcc,
-                        targetAccountId = tx.targetAccountId?.let { oldToNewAcc[it] },
-                        categoryId = tx.categoryId?.let { oldToNewCat[it] }
+                        categoryId = it.categoryId?.let { c -> oldToNewCat[c] },
+                        accountId = it.accountId?.let { a -> oldToNewAcc[a] }
                     )
                 }
-                if (toInsert.isNotEmpty()) db.transactionDao().insertAll(toInsert)
-                if (payload.budgets.isNotEmpty()) {
-                    db.budgetDao().insertAll(payload.budgets.map {
-                        it.copy(
-                            id = 0,
-                            categoryId = it.categoryId?.let { c -> oldToNewCat[c] },
-                            accountId = it.accountId?.let { a -> oldToNewAcc[a] }
-                        )
-                    })
+                if (newBudgets.isNotEmpty()) db.budgetDao().insertAll(newBudgets)
+
+                val existingGoalUuids = db.savingsGoalDao().getAllSync().map { it.syncUuid }.toSet()
+                val oldToNewGoal = mutableMapOf<Long, Long>()
+                payload.goals.forEach { g ->
+                    if (g.syncUuid !in existingGoalUuids) {
+                        val nid = db.savingsGoalDao().insert(g.copy(id = 0, linkedAccountId = g.linkedAccountId?.let { oldToNewAcc[it] }))
+                        oldToNewGoal[g.id] = nid
+                    }
                 }
-                if (payload.goals.isNotEmpty()) {
-                    db.savingsGoalDao().insertAll(payload.goals.map {
-                        it.copy(id = 0, linkedAccountId = it.linkedAccountId?.let { a -> oldToNewAcc[a] })
-                    })
+                val newContribs = payload.goalContributions.mapNotNull { gc ->
+                    val ng = oldToNewGoal[gc.goalId] ?: return@mapNotNull null
+                    gc.copy(
+                        id = 0,
+                        goalId = ng,
+                        accountId = gc.accountId?.let { oldToNewAcc[it] },
+                        transactionId = gc.transactionId?.let { oldToNewTx[it] }
+                    )
                 }
+                if (newContribs.isNotEmpty()) db.savingsGoalDao().insertAllContributions(newContribs)
+
+                val existingRecUuids = db.recurringDao().getAllSync().map { it.syncUuid }.toSet()
+                val newRecs = payload.recurringRules.filter { it.syncUuid !in existingRecUuids }.mapNotNull { r ->
+                    val ma = oldToNewAcc[r.accountId] ?: return@mapNotNull null
+                    r.copy(
+                        id = 0,
+                        accountId = ma,
+                        targetAccountId = r.targetAccountId?.let { oldToNewAcc[it] },
+                        categoryId = r.categoryId?.let { oldToNewCat[it] }
+                    )
+                }
+                if (newRecs.isNotEmpty()) db.recurringDao().insertAll(newRecs)
+
+                val existingRuleUuids = db.categorisationRuleDao().getAllSync().map { it.syncUuid }.toSet()
+                val newRules = payload.categorisationRules.filter { it.syncUuid !in existingRuleUuids }.mapNotNull { rule ->
+                    val mc = oldToNewCat[rule.categoryId] ?: return@mapNotNull null
+                    rule.copy(
+                        id = 0,
+                        categoryId = mc,
+                        accountId = rule.accountId?.let { oldToNewAcc[it] }
+                    )
+                }
+                if (newRules.isNotEmpty()) db.categorisationRuleDao().insertAll(newRules)
+
+                val existingDebtUuids = db.extrasDao().getAllDebtsSync().map { it.syncUuid }.toSet()
+                val newDebts = payload.debts.filter { it.syncUuid !in existingDebtUuids }.map { d ->
+                    d.copy(id = 0, accountId = d.accountId?.let { oldToNewAcc[it] })
+                }
+                if (newDebts.isNotEmpty()) db.extrasDao().insertAllDebts(newDebts)
             }
         }
     }
@@ -266,6 +342,9 @@ class UpdateRepository(
      * Gracefully fails offline without disrupting any app functionality.
      */
     suspend fun checkForUpdates(): Result<ReleaseUpdateInfo?> = withContext(Dispatchers.IO) {
+        if (!BuildConfig.USE_GITHUB_UPDATER) {
+            return@withContext Result.success(null)
+        }
         runCatching {
             val currentPrefs = prefs.current()
             val url = URL("https://api.github.com/repos/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}/releases?per_page=10")
@@ -300,35 +379,59 @@ class UpdateRepository(
         info: ReleaseUpdateInfo,
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        if (!BuildConfig.USE_GITHUB_UPDATER) {
+            return@withContext Result.failure(UnsupportedOperationException("Direct APK updates are disabled in Play builds."))
+        }
+        if (!info.edition.equals(BuildConfig.EDITION_NAME, ignoreCase = true)) {
+            return@withContext Result.failure(SecurityException("Refusing to switch editions (${BuildConfig.EDITION_NAME} -> ${info.edition})."))
+        }
         runCatching {
             val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val apkFile = File(updateDir, "wallet-${info.versionName}.apk")
+            val tempFile = File(updateDir, "wallet-${info.edition}-${info.versionName}.apk.tmp")
+            val apkFile = File(updateDir, "wallet-${info.edition}-${info.versionName}.apk")
+            if (tempFile.exists()) tempFile.delete()
             val conn = (URL(info.apkDownloadUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "WalletAndroid/${BuildConfig.VERSION_NAME}")
             }
+            val httpCode = conn.responseCode
+            if (httpCode !in 200..299) {
+                conn.disconnect()
+                throw IllegalStateException("APK download failed with HTTP $httpCode")
+            }
             val total = conn.contentLengthLong.takeIf { it > 0L } ?: info.apkSizeBytes
-            conn.inputStream.use { input ->
-                apkFile.outputStream().use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
-                        downloaded += read
-                        if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+            try {
+                conn.inputStream.use { input ->
+                    tempFile.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        var downloaded = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
+                        out.flush()
                     }
                 }
+            } catch (e: Exception) {
+                tempFile.delete()
+                throw e
+            } finally {
+                conn.disconnect()
             }
-            conn.disconnect()
 
-            when (val verdict = UpdateVerifier.verifyDownloadedApk(context, apkFile, info.expectedSha256, BuildConfig.VERSION_CODE)) {
-                ApkVerificationResult.Verified -> apkFile
+            when (val verdict = UpdateVerifier.verifyDownloadedApk(context, tempFile, info.expectedSha256, BuildConfig.VERSION_CODE)) {
+                ApkVerificationResult.Verified -> {
+                    if (apkFile.exists()) apkFile.delete()
+                    check(tempFile.renameTo(apkFile)) { "Failed to finalize verified APK file" }
+                    apkFile
+                }
                 is ApkVerificationResult.Failed -> {
-                    apkFile.delete()
+                    tempFile.delete()
                     throw SecurityException(verdict.reason)
                 }
             }
@@ -371,11 +474,12 @@ class ExchangeRateRepository(
             val ratesObj = root["rates"]?.jsonObject ?: return@runCatching 0
             val now = System.currentTimeMillis()
             val entities = ratesObj.entries.mapNotNull { (target, el) ->
-                val rate = el.jsonPrimitive.doubleOrNull ?: return@mapNotNull null
+                val rateBd = el.jsonPrimitive.content.toBigDecimalOrNull() ?: return@mapNotNull null
+                val micros = rateBd.movePointRight(6).setScale(0, java.math.RoundingMode.HALF_UP).longValueExact()
                 ExchangeRateEntity(
                     baseCurrency = base,
                     targetCurrency = target.uppercase(),
-                    rateMicros = (rate * 1_000_000.0).roundToLong(),
+                    rateMicros = micros,
                     updatedAtEpochMs = now,
                     source = "ECB / Frankfurter"
                 )

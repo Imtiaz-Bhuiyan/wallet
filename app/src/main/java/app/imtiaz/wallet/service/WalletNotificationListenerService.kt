@@ -49,9 +49,12 @@ class WalletNotificationListenerService : NotificationListenerService() {
         if (sbn.isOngoing) return
 
         val app = applicationContext as? WalletApplication ?: return
-        val extras = sbn.notification?.extras ?: return
 
         serviceScope.launch {
+            // Privacy gate FIRST: verify source package is user-approved BEFORE extracting notification text!
+            if (!app.container.captureRepository.isApprovedPackageEnabled(pkg)) return@launch
+
+            val extras = sbn.notification?.extras ?: return@launch
             val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
             val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()

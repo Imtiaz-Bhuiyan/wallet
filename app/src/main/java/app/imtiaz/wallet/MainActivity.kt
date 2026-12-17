@@ -142,6 +142,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewModel.refreshCurrentDate()
         lifecycleScope.launch {
             val p = viewModel.prefsRepo.current()
             if ((p.biometricLockEnabled || p.pinLockEnabled) && lastBackgroundEpochMs > 0L) {
@@ -341,12 +342,16 @@ private fun WalletRootApp(
                             onOpenSettings = { navController.navigate(WalletRoutes.SETTINGS) },
                             onQuickAction = { openNewTransaction(it) },
                             onOpenBudgets = { navController.navigate(WalletRoutes.BUDGETS) },
+                            onOpenRecurring = { navController.navigate(WalletRoutes.RECURRING) },
                             onOpenActivity = { navigateTop(WalletRoutes.ACTIVITY) },
                             onEditTransaction = { openEditTransaction(it) },
                             onUpdateDashboardOrder = { scope.launch { viewModel.prefsRepo.setDashboardOrder(it) } },
                             onUpdateHiddenSections = { scope.launch { viewModel.prefsRepo.setHiddenDashboardSections(it) } },
+                            onResetDashboardLayout = { viewModel.resetDashboardLayout() },
                             onUpdateDensity = { scope.launch { viewModel.prefsRepo.setDensityMode(it) } },
                             onSetDefaultAccount = { scope.launch { viewModel.prefsRepo.setDefaultAccountId(it) } },
+                            onSetPrimaryBudget = { viewModel.setPrimaryBudgetId(it) },
+                            onTogglePixelMascot = { viewModel.setPixelMascotEnabled(it) },
                             onTogglePinAccount = { ab -> viewModel.saveAccount(ab.account.copy(isPinned = !ab.account.isPinned)) }
                         )
                     }

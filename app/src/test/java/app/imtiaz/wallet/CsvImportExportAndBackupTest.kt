@@ -51,24 +51,34 @@ class CsvImportExportAndBackupTest {
         assertThat(preview.rows[3].fieldErrors).containsKey("date")
         assertThat(preview.rows[3].fieldErrors).containsKey("amount")
 
-        // Verify re-import duplicate detection
+        // Verify re-import duplicate detection (account-scoped: same payment on different account is NOT a duplicate)
         val zone = ZoneId.systemDefault()
-        val existingTx = TransactionEntity(
+        val existingTxOtherAcc = TransactionEntity(
             id = 10L,
             type = TransactionType.EXPENSE,
             amountMinor = 17300L,
             currencyCode = "EUR",
-            accountId = 1L,
+            accountId = 1L, // "My wallet" != "New account"
             merchant = "Rent",
             notes = "",
             paymentMethod = PaymentMethod.CARD,
             timestampEpochMs = LocalDateTime.of(2026, 11, 2, 12, 14).atZone(zone).toInstant().toEpochMilli()
         )
-        val previewAgain = CsvImportExportEngine.buildPreview(
+        val previewOtherAcc = CsvImportExportEngine.buildPreview(
             csvContent = saldoriCsv,
             existingAccounts = existingAccs,
             existingCategories = existingCats,
-            existingTransactions = listOf(existingTx)
+            existingTransactions = listOf(existingTxOtherAcc)
+        )
+        assertThat(previewOtherAcc.duplicateCount).isEqualTo(0)
+
+        val existingAccsWithNew = existingAccs + AccountEntity(id = 2L, name = "New account")
+        val existingTxSameAcc = existingTxOtherAcc.copy(accountId = 2L)
+        val previewAgain = CsvImportExportEngine.buildPreview(
+            csvContent = saldoriCsv,
+            existingAccounts = existingAccsWithNew,
+            existingCategories = existingCats,
+            existingTransactions = listOf(existingTxSameAcc)
         )
         assertThat(previewAgain.duplicateCount).isEqualTo(1)
         assertThat(previewAgain.rows[0].isDuplicate).isTrue()

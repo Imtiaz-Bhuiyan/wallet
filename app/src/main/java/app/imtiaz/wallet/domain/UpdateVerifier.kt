@@ -27,6 +27,7 @@ data class ReleaseUpdateInfo(
     val apkDownloadUrl: String,
     val apkSizeBytes: Long,
     val expectedSha256: String,
+    val edition: String = "standard",
     val minAndroidSdk: Int = 26,
     val publishedAt: String = ""
 )
@@ -37,17 +38,16 @@ sealed class ApkVerificationResult {
 }
 
 /**
- * Handles GitHub Releases update metadata parsing, versionCode eligibility checks,
- * SHA-256 verification, and Android APK package + signing certificate verification.
- * Never embeds private tokens or bypasses Android security restrictions.
+ * Strict GitHub Releases update selector and pre-install APK verifier (Wallet 3.0 hardened):
+ * - NEVER falls back to a different edition's APK (Standard vs Auto Capture).
+ * - REQUIRES a valid 64-hex SHA-256 digest matching the requested edition.
+ * - Verifies SHA-256 checksum, package name, trusted signing certificate digest, and strictly increasing versionCode.
  */
 object UpdateVerifier {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val SHA256_REGEX = Regex("^[a-fA-F0-9]{64}$")
 
-    /**
-     * Parses either our custom `update-metadata.json` asset or the standard GitHub Releases API response.
-     */
     fun parseUpdateMetadataJson(rawJson: String): ReleaseUpdateInfo? = runCatching {
         json.decodeFromString<ReleaseUpdateInfo>(rawJson)
     }.getOrNull()
@@ -66,7 +66,10 @@ object UpdateVerifier {
             parseGitHubReleaseObject(el.jsonObject, preferredEdition)
         }.filter { rel ->
             val channelOk = channel == ReleaseChannel.BETA || !rel.isPrerelease
-            channelOk && rel.versionCode > currentVersionCode && deviceSdk >= rel.minAndroidSdk
+            channelOk &&
+                rel.versionCode > currentVersionCode &&
+                deviceSdk >= rel.minAndroidSdk &&
+                SHA256_REGEX.matches(rel.expectedSha256)
         }
         return candidates.maxByOrNull { it.versionCode }
     }
@@ -83,20 +86,45 @@ object UpdateVerifier {
             val name = a["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
             name.endsWith(".apk", ignoreCase = true) && !name.contains("test-bank", ignoreCase = true)
         }
-        val apkAsset = validApks.firstOrNull { a ->
-            a["name"]?.jsonPrimitive?.contentOrNull.orEmpty().contains(preferredEdition, ignoreCase = true)
-        } ?: validApks.firstOrNull() ?: return null
+        val edition = preferredEdition.trim().lowercase().ifBlank { "standard" }
+        val otherEdition = if (edition == "autocapture") "standard" else "autocapture"
+
+        // Strict edition matching: NEVER fall back to the other edition's APK!
+        val exactEditionApk = validApks.firstOrNull { a ->
+            val name = a["name"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+            name.contains(edition)
+        }
+        // Only allow an un-suffixed legacy APK (e.g. `wallet-v2.0.1.apk`) if the release contains NO edition-tagged APKs at all
+        val legacyUnsuffixedApk = if (exactEditionApk == null && validApks.none {
+                val n = it["name"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                n.contains("standard") || n.contains("autocapture")
+            }) {
+            validApks.firstOrNull()
+        } else null
+
+        val apkAsset = exactEditionApk ?: legacyUnsuffixedApk ?: return null
+        val apkName = apkAsset["name"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+        if (apkName.contains(otherEdition)) return null
 
         val apkUrl = apkAsset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return null
         val apkSize = apkAsset["size"]?.jsonPrimitive?.longOrNull ?: 0L
 
-        // Extract versionCode & edition-specific SHA-256 from release body metadata block
         val versionCode = Regex("(?i)versionCode\\s*[:=]\\s*(\\d+)").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: deriveVersionCodeFromTag(tag)
-        val editionSha = Regex("(?i)${Regex.escape(preferredEdition)}[-_ ]*sha-?256\\s*[:=]\\s*([a-f0-9]{64})")
+
+        // Require exact edition-specific SHA-256 when edition-specific digests exist; never cross-match the other edition's digest!
+        val editionSha = Regex("(?i)${Regex.escape(edition)}[-_ ]*sha-?256\\s*[:=]\\s*([a-f0-9]{64})")
             .find(body)?.groupValues?.getOrNull(1)?.lowercase()
-        val sha256 = editionSha
-            ?: Regex("(?i)sha-?256\\s*[:=]\\s*([a-f0-9]{64})").find(body)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+        val otherEditionShaPresent = Regex("(?i)${Regex.escape(otherEdition)}[-_ ]*sha-?256\\s*[:=]\\s*([a-f0-9]{64})")
+            .containsMatchIn(body)
+        val genericSha = if (!otherEditionShaPresent) {
+            Regex("(?i)(?:^|\\n)\\s*[-*]?\\s*sha-?256\\s*[:=]\\s*([a-f0-9]{64})")
+                .find(body)?.groupValues?.getOrNull(1)?.lowercase()
+        } else null
+
+        val sha256 = editionSha ?: genericSha ?: return null
+        if (!SHA256_REGEX.matches(sha256)) return null
+
         val minSdk = Regex("(?i)minSdk\\s*[:=]\\s*(\\d+)").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 26
 
         return ReleaseUpdateInfo(
@@ -108,6 +136,7 @@ object UpdateVerifier {
             apkDownloadUrl = apkUrl,
             apkSizeBytes = apkSize,
             expectedSha256 = sha256,
+            edition = edition,
             minAndroidSdk = minSdk,
             publishedAt = publishedAt
         )
@@ -122,14 +151,15 @@ object UpdateVerifier {
     }
 
     fun verifySha256(fileBytes: ByteArray, expectedHex: String): Boolean {
-        if (expectedHex.isBlank()) return false
+        val trimmed = expectedHex.trim()
+        if (!SHA256_REGEX.matches(trimmed)) return false
         val actual = WalletCrypto.sha256Hex(fileBytes)
-        return actual.equals(expectedHex.trim(), ignoreCase = true)
+        return actual.equals(trimmed, ignoreCase = true)
     }
 
     /**
-     * Full pre-install verification (Section 21 steps 6–8):
-     * 1. SHA-256 checksum matches expected release hash.
+     * Full pre-install verification:
+     * 1. Mandatory 64-hex SHA-256 checksum matches expected release digest.
      * 2. Downloaded APK package name matches installed package.
      * 3. Downloaded APK signing certificate SHA-256 matches installed app certificate.
      * 4. Downloaded APK versionCode is strictly greater than installed versionCode.
@@ -143,9 +173,12 @@ object UpdateVerifier {
         if (!apkFile.exists() || apkFile.length() == 0L) {
             return ApkVerificationResult.Failed("Downloaded APK file is missing or empty")
         }
+        if (!SHA256_REGEX.matches(expectedSha256.trim())) {
+            return ApkVerificationResult.Failed("Missing or malformed SHA-256 release digest. Update aborted for security.")
+        }
 
         val bytes = apkFile.readBytes()
-        if (expectedSha256.isNotBlank() && !verifySha256(bytes, expectedSha256)) {
+        if (!verifySha256(bytes, expectedSha256)) {
             return ApkVerificationResult.Failed("SHA-256 checksum mismatch. Update aborted for security.")
         }
 

@@ -16,7 +16,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.OutputStream
@@ -30,8 +29,9 @@ import java.time.format.DateTimeFormatter
 @Serializable
 data class WalletBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
-    val appVersionName: String = "2.0.0",
+    val appVersionName: String = "3.0.0",
     val exportedAtEpochMs: Long = System.currentTimeMillis(),
+    val includesAttachments: Boolean = false,
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val transactions: List<TransactionEntity> = emptyList(),
@@ -48,7 +48,7 @@ data class WalletBackupPayload(
     val preferencesSnapshot: Map<String, String> = emptyMap()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }
 
@@ -58,6 +58,38 @@ data class BackupValidationResult(
     val isLegacyV1: Boolean = false,
     val payload: WalletBackupPayload? = null,
     val error: String? = null
+)
+
+data class PdfCurrencyTotals(
+    val currencyCode: String,
+    val incomeMinor: Long,
+    val expenseMinor: Long,
+    val netMinor: Long,
+    val transactionCount: Int
+)
+
+data class PdfExportResult(
+    val transactionCount: Int,
+    val pageCount: Int,
+    val totalsByCurrency: List<PdfCurrencyTotals>
+)
+
+data class PdfTransactionRow(
+    val transactionId: Long,
+    val dateTimeLabel: String,
+    val merchantLabel: String,
+    val categoryLabel: String,
+    val formattedAmount: String,
+    val pageNumber: Int
+)
+
+data class PdfReportPlan(
+    val title: String,
+    val periodLabel: String,
+    val totalsByCurrency: List<PdfCurrencyTotals>,
+    val activeAccounts: List<AccountWithBalance>,
+    val rows: List<PdfTransactionRow>,
+    val pageCount: Int
 )
 
 object BackupEngine {
@@ -70,8 +102,8 @@ object BackupEngine {
     fun serialize(payload: WalletBackupPayload): String = json.encodeToString(payload)
 
     /**
-     * Parses and validates either a Wallet v2 JSON backup or a legacy Wallet v1
-     * (`app.imtiaz.wallet` SharedPreferences / WebView JSON export) into a unified v2 payload.
+     * Parses and validates Wallet v2/v3 JSON backups or legacy Wallet v1 exports.
+     * Explicitly rejects unsupported future schemas (> CURRENT_SCHEMA_VERSION).
      */
     fun parseAndValidate(rawJson: String): BackupValidationResult {
         val cleaned = rawJson.removePrefix("\uFEFF").trim()
@@ -79,20 +111,27 @@ object BackupEngine {
             return BackupValidationResult(false, error = "Backup file is empty")
         }
 
-        // First try strict v2 schema
         runCatching {
             val root = json.parseToJsonElement(cleaned).jsonObject
             val version = root["schemaVersion"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-            if (version != null && version >= 2) {
-                val payload = json.decodeFromString<WalletBackupPayload>(cleaned)
-                return BackupValidationResult(
-                    isValid = true,
-                    schemaVersion = payload.schemaVersion,
-                    isLegacyV1 = false,
-                    payload = payload
-                )
+            if (version != null) {
+                if (version > WalletBackupPayload.CURRENT_SCHEMA_VERSION) {
+                    return BackupValidationResult(
+                        isValid = false,
+                        schemaVersion = version,
+                        error = "Unsupported future backup schema v$version (this app supports up to v${WalletBackupPayload.CURRENT_SCHEMA_VERSION}). Please update Wallet before restoring."
+                    )
+                }
+                if (version >= 2) {
+                    val payload = json.decodeFromString<WalletBackupPayload>(cleaned)
+                    return BackupValidationResult(
+                        isValid = true,
+                        schemaVersion = payload.schemaVersion,
+                        isLegacyV1 = false,
+                        payload = payload
+                    )
+                }
             }
-            // Otherwise attempt Legacy Wallet v1 migration (SharedPreferences JSON export)
             val migrated = migrateLegacyV1Json(root)
             if (migrated != null) {
                 return BackupValidationResult(
@@ -109,10 +148,6 @@ object BackupEngine {
         return BackupValidationResult(false, error = "Unrecognised Wallet backup structure")
     }
 
-    /**
-     * Safely migrates legacy Wallet 1.x (`app.imtiaz.wallet`) JSON state (accounts, categories,
-     * transactions, budgets, recurring) using exact BigDecimal minor-unit conversion.
-     */
     fun migrateLegacyV1Json(root: JsonObject): WalletBackupPayload? {
         val rawAccounts = root["accounts"] as? JsonArray
         val rawTx = root["transactions"] as? JsonArray
@@ -228,7 +263,108 @@ object BackupEngine {
     }
 
     /**
-     * Generates a clean, printable multi-page PDF Financial Report natively using Android PdfDocument.
+     * Builds the exact deterministic multi-page A4 layout plan for PDF export so pagination,
+     * row coverage, and per-currency reconciled totals are shared and directly testable.
+     */
+    fun buildPdfReportPlan(
+        title: String,
+        periodLabel: String,
+        currencyCode: String,
+        totalIncomeMinor: Long,
+        totalExpenseMinor: Long,
+        netSavingsMinor: Long,
+        accounts: List<AccountWithBalance>,
+        transactions: List<TransactionEntity>,
+        categoryMap: Map<Long, CategoryEntity>,
+        moneyConfig: MoneyFormatConfig,
+        splitsByTxId: Map<Long, List<TransactionSplitEntity>> = emptyMap(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): PdfReportPlan {
+        val currencyTotals = transactions
+            .groupBy { it.currencyCode.uppercase() }
+            .map { (cur, list) ->
+                val inc = list.sumOf { AccountingEngine.incomeForTransaction(it) }
+                val exp = list.sumOf { AccountingEngine.spendingForTransaction(it) }
+                PdfCurrencyTotals(cur, inc, exp, inc - exp, list.size)
+            }
+            .ifEmpty {
+                listOf(PdfCurrencyTotals(currencyCode.uppercase(), totalIncomeMinor, totalExpenseMinor, netSavingsMinor, 0))
+            }
+
+        val activeAccounts = accounts.filter { !it.account.isArchived }
+        val pageHeight = 842f
+        val margin = 40f
+        var pageNum = 1
+        var y = margin + 76f + 18f // banner + summary heading
+
+        currencyTotals.forEach { _ ->
+            if (y > pageHeight - margin - 24f) {
+                pageNum++
+                y = margin + 12f
+            }
+            y += 15f
+        }
+        y += 24f + 16f // divider + accounts heading
+        activeAccounts.forEach { _ ->
+            if (y > pageHeight - margin - 24f) {
+                pageNum++
+                y = margin + 12f
+            }
+            y += 14f
+        }
+        y += 26f + 18f // divider + transactions heading
+
+        val dateFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+        val plannedRows = ArrayList<PdfTransactionRow>(transactions.size)
+        for (tx in transactions) {
+            if (y > pageHeight - margin - 28f) {
+                pageNum++
+                y = margin + 12f
+            }
+            val dt = Instant.ofEpochMilli(tx.timestampEpochMs).atZone(zoneId).format(dateFmt)
+            val txSplits = splitsByTxId[tx.id].orEmpty()
+            val catLabel = when {
+                txSplits.isNotEmpty() -> "Split (${txSplits.size})"
+                tx.type == TransactionType.TRANSFER -> if (tx.transferFeeMinor > 0L) "Transfer+Fee" else "Transfer"
+                else -> tx.categoryId?.let { categoryMap[it]?.name } ?: "Uncategorised"
+            }
+            val label = tx.merchant.ifBlank { catLabel }.take(28)
+            val signedAmt = when (tx.type) {
+                TransactionType.EXPENSE -> -tx.amountMinor
+                TransactionType.INCOME -> tx.amountMinor
+                TransactionType.TRANSFER -> tx.amountMinor
+                TransactionType.ADJUSTMENT -> tx.amountMinor
+            }
+            val amt = MoneyMath.format(
+                signedAmt,
+                tx.currencyCode,
+                moneyConfig,
+                showPlusSign = tx.type == TransactionType.INCOME || tx.type == TransactionType.ADJUSTMENT
+            )
+            plannedRows += PdfTransactionRow(
+                transactionId = tx.id,
+                dateTimeLabel = dt,
+                merchantLabel = label,
+                categoryLabel = catLabel.take(18),
+                formattedAmount = amt,
+                pageNumber = pageNum
+            )
+            y += 14f
+        }
+
+        return PdfReportPlan(
+            title = title,
+            periodLabel = periodLabel,
+            totalsByCurrency = currencyTotals,
+            activeAccounts = activeAccounts,
+            rows = plannedRows,
+            pageCount = pageNum
+        )
+    }
+
+    /**
+     * Generates a complete, uncapped, multi-page A4 PDF financial report reconciling every listed
+     * transaction per currency (including transfer fees counted once in spending and split labels).
      */
     fun writePdfReport(
         outputStream: OutputStream,
@@ -241,8 +377,26 @@ object BackupEngine {
         accounts: List<AccountWithBalance>,
         transactions: List<TransactionEntity>,
         categoryMap: Map<Long, CategoryEntity>,
-        moneyConfig: MoneyFormatConfig
-    ) {
+        moneyConfig: MoneyFormatConfig,
+        splitsByTxId: Map<Long, List<TransactionSplitEntity>> = emptyMap(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): PdfExportResult {
+        val plan = buildPdfReportPlan(
+            title = title,
+            periodLabel = periodLabel,
+            currencyCode = currencyCode,
+            totalIncomeMinor = totalIncomeMinor,
+            totalExpenseMinor = totalExpenseMinor,
+            netSavingsMinor = netSavingsMinor,
+            accounts = accounts,
+            transactions = transactions,
+            categoryMap = categoryMap,
+            moneyConfig = moneyConfig,
+            splitsByTxId = splitsByTxId,
+            zoneId = zoneId
+        )
+        val currencyTotals = plan.totalsByCurrency
+
         val document = PdfDocument()
         val pageWidth = 595 // A4 @ 72dpi
         val pageHeight = 842
@@ -260,11 +414,11 @@ object BackupEngine {
         }
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#333333")
-            textSize = 10f
+            textSize = 9.5f
         }
         val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#666666")
-            textSize = 9f
+            textSize = 8.5f
         }
         val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#C7EF59")
@@ -279,71 +433,81 @@ object BackupEngine {
         var canvas: Canvas = page.canvas
         var y = margin + 10f
 
+        fun nextPage() {
+            canvas.drawText("Page $pageNum of ${plan.pageCount}", pageWidth - margin - 68f, pageHeight - 18f, mutedPaint)
+            document.finishPage(page)
+            pageNum++
+            page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+            canvas = page.canvas
+            y = margin + 12f
+        }
+
         // Header banner
         canvas.drawRoundRect(margin, margin - 10f, pageWidth - margin, margin + 52f, 12f, 12f, accentPaint)
         canvas.drawText("WALLET // $title", margin + 14f, margin + 18f, titlePaint)
-        canvas.drawText("Period: $periodLabel  •  Currency: $currencyCode", margin + 14f, margin + 38f, bodyPaint)
-        y = margin + 78f
+        canvas.drawText("Scope: $periodLabel  •  ${transactions.size} transactions", margin + 14f, margin + 38f, bodyPaint)
+        y = margin + 76f
 
-        // Summary block
-        canvas.drawText("Financial Summary", margin, y, headingPaint)
+        // Per-currency reconciled summary (never mixes currencies!)
+        canvas.drawText("Reconciled Summary (Transfer fees counted once in spending)", margin, y, headingPaint)
         y += 18f
-        canvas.drawText("Income: ${MoneyMath.format(totalIncomeMinor, currencyCode, moneyConfig)}", margin, y, bodyPaint)
-        canvas.drawText("Expenses: ${MoneyMath.format(totalExpenseMinor, currencyCode, moneyConfig)}", margin + 170f, y, bodyPaint)
-        canvas.drawText("Net Savings: ${MoneyMath.format(netSavingsMinor, currencyCode, moneyConfig, showPlusSign = true)}", margin + 350f, y, bodyPaint)
-        y += 16f
+        currencyTotals.forEach { ct ->
+            if (y > pageHeight - margin - 24f) nextPage()
+            canvas.drawText(
+                "${ct.currencyCode} (${ct.transactionCount}):  In ${MoneyMath.format(ct.incomeMinor, ct.currencyCode, moneyConfig)}  |  Out ${MoneyMath.format(ct.expenseMinor, ct.currencyCode, moneyConfig)}  |  Net ${MoneyMath.format(ct.netMinor, ct.currencyCode, moneyConfig, showPlusSign = true)}",
+                margin,
+                y,
+                bodyPaint
+            )
+            y += 15f
+        }
+        y += 6f
         canvas.drawLine(margin, y, pageWidth - margin, y, linePaint)
-        y += 20f
+        y += 18f
 
         // Accounts block
         canvas.drawText("Account Balances", margin, y, headingPaint)
         y += 16f
-        accounts.filter { !it.account.isArchived }.forEach { ab ->
-            canvas.drawText(ab.account.name, margin, y, bodyPaint)
+        plan.activeAccounts.forEach { ab ->
+            if (y > pageHeight - margin - 24f) nextPage()
+            canvas.drawText("${ab.account.name} (${ab.account.currencyCode})", margin, y, bodyPaint)
             canvas.drawText(
                 MoneyMath.format(ab.currentBalanceMinor, ab.account.currencyCode, moneyConfig),
                 pageWidth - margin - 110f,
                 y,
                 bodyPaint
             )
-            y += 15f
+            y += 14f
         }
-        y += 10f
+        y += 8f
         canvas.drawLine(margin, y, pageWidth - margin, y, linePaint)
-        y += 20f
-
-        // Transactions table
-        canvas.drawText("Transactions (${transactions.size})", margin, y, headingPaint)
         y += 18f
-        val dateFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-        val zone = ZoneId.systemDefault()
 
-        for (tx in transactions) {
-            if (y > pageHeight - margin - 20f) {
-                document.finishPage(page)
-                pageNum++
-                page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
-                canvas = page.canvas
-                y = margin + 12f
-            }
-            val dt = Instant.ofEpochMilli(tx.timestampEpochMs).atZone(zone).format(dateFmt)
-            val cat = tx.categoryId?.let { categoryMap[it]?.name } ?: tx.type.name.lowercase()
-            val label = tx.merchant.ifBlank { cat }.take(28)
-            val amt = MoneyMath.format(
-                if (tx.type == TransactionType.EXPENSE) -tx.amountMinor else tx.amountMinor,
-                tx.currencyCode,
-                moneyConfig,
-                showPlusSign = tx.type == TransactionType.INCOME
-            )
-            canvas.drawText(dt, margin, y, mutedPaint)
-            canvas.drawText(label, margin + 100f, y, bodyPaint)
-            canvas.drawText(cat.take(18), margin + 280f, y, mutedPaint)
-            canvas.drawText(amt, pageWidth - margin - 90f, y, bodyPaint)
-            y += 15f
+        // Full uncapped paginated transactions table
+        canvas.drawText("Transactions (${plan.rows.size})", margin, y, headingPaint)
+        y += 18f
+
+        for (row in plan.rows) {
+            if (y > pageHeight - margin - 28f) nextPage()
+            canvas.drawText(row.dateTimeLabel, margin, y, mutedPaint)
+            canvas.drawText(row.merchantLabel, margin + 96f, y, bodyPaint)
+            canvas.drawText(row.categoryLabel, margin + 278f, y, mutedPaint)
+            canvas.drawText(row.formattedAmount, pageWidth - margin - 95f, y, bodyPaint)
+            y += 14f
         }
 
+        canvas.drawText("Page $pageNum of ${plan.pageCount}", pageWidth - margin - 68f, pageHeight - 18f, mutedPaint)
         document.finishPage(page)
-        document.writeTo(outputStream)
-        document.close()
+        try {
+            document.writeTo(outputStream)
+            outputStream.flush()
+        } finally {
+            document.close()
+        }
+        return PdfExportResult(
+            transactionCount = plan.rows.size,
+            pageCount = pageNum,
+            totalsByCurrency = currencyTotals
+        )
     }
 }

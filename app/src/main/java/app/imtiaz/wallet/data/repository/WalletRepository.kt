@@ -17,6 +17,18 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.UUID
 
+data class TransactionCreateUndoToken(
+    val transactionId: Long,
+    val createdRecurringRuleId: Long? = null,
+    val createdTemplateId: Long? = null
+)
+
+data class DeletedTransactionSnapshot(
+    val transaction: TransactionEntity,
+    val splits: List<TransactionSplitEntity>,
+    val linkedCaptures: List<CapturedNotificationEntity>
+)
+
 data class TransactionFilter(
     val query: String = "",
     val accountId: Long? = null,
@@ -69,6 +81,7 @@ class WalletRepository(private val db: WalletDatabase) {
 
     fun observeActiveCategories(): Flow<List<CategoryEntity>> = categoryDao.observeActiveCategories()
     fun observeAllCategories(): Flow<List<CategoryEntity>> = categoryDao.observeAllCategories()
+    fun observeAllSplits(): Flow<List<TransactionSplitEntity>> = splitDao.observeAll()
     fun observeRecentTransactions(limit: Int = 40): Flow<List<TransactionEntity>> = transactionDao.observeRecent(limit)
     fun observeTransactionsInRange(startMs: Long, endMs: Long): Flow<List<TransactionEntity>> =
         transactionDao.observeInRange(startMs, endMs)
@@ -104,8 +117,8 @@ class WalletRepository(private val db: WalletDatabase) {
             args += it; args += it
         }
         filter.categoryId?.let {
-            clauses += "categoryId = ?"
-            args += it
+            clauses += "(categoryId = ? OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transactionId = transactions.id AND s.categoryId = ?))"
+            args += it; args += it
         }
         filter.type?.let {
             clauses += "type = ?"
@@ -161,28 +174,36 @@ class WalletRepository(private val db: WalletDatabase) {
         splits: List<TransactionSplitEntity> = emptyList(),
         previousCategoryId: Long? = null
     ): Long = db.withTransaction {
-        val normalized = if (tx.type == TransactionType.TRANSFER && tx.transferGroupId == null) {
-            tx.copy(transferGroupId = UUID.randomUUID().toString(), updatedAtEpochMs = System.currentTimeMillis())
+        val accountsById = accountDao.getAllAccountsSync().associateBy { it.id }
+        val categoriesById = categoryDao.getAllSync().associateBy { it.id }
+        val validated = when (val res = AccountingEngine.validateTransaction(tx, splits, accountsById, categoriesById)) {
+            is TransactionValidationResult.Valid -> res
+            is TransactionValidationResult.Invalid -> throw IllegalArgumentException(res.message)
+        }
+
+        val baseTx = validated.normalizedTx
+        val normalized = if (baseTx.type == TransactionType.TRANSFER && baseTx.transferGroupId == null) {
+            baseTx.copy(transferGroupId = UUID.randomUUID().toString(), updatedAtEpochMs = System.currentTimeMillis())
         } else {
-            tx.copy(updatedAtEpochMs = System.currentTimeMillis())
+            baseTx.copy(updatedAtEpochMs = System.currentTimeMillis())
         }
         val id = transactionDao.insert(normalized)
 
         splitDao.deleteForTransaction(id)
-        if (splits.isNotEmpty()) {
-            splitDao.insertAll(splits.map { it.copy(id = 0, transactionId = id) })
+        if (validated.normalizedSplits.isNotEmpty()) {
+            splitDao.insertAll(validated.normalizedSplits.map { it.copy(id = 0, transactionId = id) })
         }
 
         // Learn merchant category corrections for smart rule suggestions (Section 10)
-        if (tx.merchant.isNotBlank() && tx.categoryId != null && previousCategoryId != null && previousCategoryId != tx.categoryId) {
-            val normKey = DuplicateDetector.normalizeMerchant(tx.merchant)
+        if (normalized.merchant.isNotBlank() && normalized.categoryId != null && previousCategoryId != null && previousCategoryId != normalized.categoryId) {
+            val normKey = DuplicateDetector.normalizeMerchant(normalized.merchant)
             if (normKey.isNotBlank()) {
                 val existing = ruleDao.getCorrection(normKey)
-                val nextCount = if (existing?.lastCategoryId == tx.categoryId) existing.correctionCount + 1 else 1
+                val nextCount = if (existing?.lastCategoryId == normalized.categoryId) existing.correctionCount + 1 else 1
                 ruleDao.upsertCorrection(
                     MerchantCorrectionEntity(
                         merchantNormalized = normKey,
-                        lastCategoryId = tx.categoryId,
+                        lastCategoryId = normalized.categoryId,
                         correctionCount = nextCount,
                         dismissed = false
                     )
@@ -192,33 +213,165 @@ class WalletRepository(private val db: WalletDatabase) {
         id
     }
 
-    suspend fun deleteTransaction(id: Long): TransactionEntity? = db.withTransaction {
-        val existing = transactionDao.getById(id) ?: return@withTransaction null
+    /**
+     * Atomically creates a transaction along with an optional new recurring rule and/or template,
+     * returning a precise undo token so undoing removes ONLY the newly created records.
+     */
+    suspend fun createTransactionWithExtras(
+        tx: TransactionEntity,
+        splits: List<TransactionSplitEntity> = emptyList(),
+        repeatFrequency: RecurrenceFrequency? = null,
+        saveAsTemplate: Boolean = false,
+        previousCategoryId: Long? = null,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): TransactionCreateUndoToken = db.withTransaction {
+        val txId = saveTransaction(tx, splits, previousCategoryId)
+        val savedTx = transactionDao.getById(txId)!!
+
+        val ruleId = if (repeatFrequency != null) {
+            val baseDate = Instant.ofEpochMilli(savedTx.timestampEpochMs).atZone(zoneId).toLocalDate()
+            val next = BalanceAndBudgetEngine.nextDueDate(baseDate, repeatFrequency, 1)
+            recurringDao.insert(
+                RecurringRuleEntity(
+                    title = savedTx.merchant.ifBlank { "Recurring ${savedTx.type.name.lowercase()}" },
+                    type = savedTx.type,
+                    amountMinor = savedTx.amountMinor,
+                    currencyCode = savedTx.currencyCode,
+                    accountId = savedTx.accountId,
+                    targetAccountId = savedTx.targetAccountId,
+                    categoryId = savedTx.categoryId,
+                    paymentMethod = savedTx.paymentMethod,
+                    merchant = savedTx.merchant,
+                    notes = savedTx.notes,
+                    frequency = repeatFrequency,
+                    nextDueEpochDay = next.toEpochDay(),
+                    autoPost = true
+                )
+            )
+        } else null
+
+        val templateId = if (saveAsTemplate) {
+            extrasDao.insertTemplate(
+                TransactionTemplateEntity(
+                    name = savedTx.merchant.ifBlank { "Quick Template" },
+                    type = savedTx.type,
+                    amountMinor = savedTx.amountMinor,
+                    currencyCode = savedTx.currencyCode,
+                    accountId = savedTx.accountId,
+                    categoryId = savedTx.categoryId,
+                    merchant = savedTx.merchant,
+                    paymentMethod = savedTx.paymentMethod,
+                    notes = savedTx.notes,
+                    tagsCsv = savedTx.tagsCsv
+                )
+            )
+        } else null
+
+        TransactionCreateUndoToken(
+            transactionId = txId,
+            createdRecurringRuleId = ruleId,
+            createdTemplateId = templateId
+        )
+    }
+
+    /**
+     * Reverses a complete creation action atomically — removes only the newly created transaction,
+     * recurring rule, and template without disturbing any previously existing records.
+     */
+    suspend fun undoCreatedTransaction(token: TransactionCreateUndoToken) = db.withTransaction {
         val now = System.currentTimeMillis()
+        transactionDao.getById(token.transactionId)?.let { tx ->
+            extrasDao.upsertTombstone(SyncTombstoneEntity("TRANSACTION", tx.syncUuid, now))
+            splitDao.deleteForTransaction(tx.id)
+            transactionDao.deleteById(tx.id)
+        }
+        token.createdRecurringRuleId?.let { ruleId ->
+            recurringDao.getById(ruleId)?.let { rule ->
+                extrasDao.upsertTombstone(SyncTombstoneEntity("RECURRING", rule.syncUuid, now))
+                recurringDao.deleteById(ruleId)
+            }
+        }
+        token.createdTemplateId?.let { tplId ->
+            extrasDao.deleteTemplateById(tplId)
+        }
+    }
+
+    suspend fun deleteTransactionWithSnapshot(id: Long): DeletedTransactionSnapshot? = db.withTransaction {
+        val existing = transactionDao.getById(id) ?: return@withTransaction null
+        val splits = splitDao.getForTransaction(id)
+        val linkedCaptures = db.autoCaptureDao().findByLinkedTransactionId(id)
+        val now = System.currentTimeMillis()
+
         if (!existing.transferGroupId.isNullOrBlank()) {
             transactionDao.getByTransferGroup(existing.transferGroupId).forEach {
                 extrasDao.upsertTombstone(SyncTombstoneEntity("TRANSACTION", it.syncUuid, now))
+                splitDao.deleteForTransaction(it.id)
                 transactionDao.deleteById(it.id)
             }
         } else {
             extrasDao.upsertTombstone(SyncTombstoneEntity("TRANSACTION", existing.syncUuid, now))
+            splitDao.deleteForTransaction(id)
             transactionDao.deleteById(id)
         }
-        existing
+        linkedCaptures.forEach { cap ->
+            db.autoCaptureDao().updateCaptured(cap.copy(linkedTransactionId = null))
+        }
+        DeletedTransactionSnapshot(existing, splits, linkedCaptures)
     }
 
-    suspend fun duplicateTransaction(tx: TransactionEntity): Long = saveTransaction(
-        tx.copy(
+    suspend fun restoreDeletedTransaction(snapshot: DeletedTransactionSnapshot): Long = db.withTransaction {
+        val now = System.currentTimeMillis()
+        val restoredTx = snapshot.transaction.copy(
+            id = 0,
+            updatedAtEpochMs = maxOf(now, snapshot.transaction.updatedAtEpochMs + 1L)
+        )
+        extrasDao.deleteTombstone("TRANSACTION", restoredTx.syncUuid)
+        val newId = transactionDao.insert(restoredTx)
+        if (snapshot.splits.isNotEmpty()) {
+            splitDao.insertAll(snapshot.splits.map { it.copy(id = 0, transactionId = newId) })
+        }
+        snapshot.linkedCaptures.forEach { cap ->
+            db.autoCaptureDao().getCapturedById(cap.id)?.let { current ->
+                db.autoCaptureDao().updateCaptured(current.copy(linkedTransactionId = newId))
+            }
+        }
+        newId
+    }
+
+    suspend fun deleteTransaction(id: Long): TransactionEntity? = deleteTransactionWithSnapshot(id)?.transaction
+
+    suspend fun duplicateTransaction(tx: TransactionEntity): Long = db.withTransaction {
+        val existingSplits = splitDao.getForTransaction(tx.id)
+        val now = System.currentTimeMillis()
+        val copyTx = tx.copy(
             id = 0,
             syncUuid = newSyncUuid(),
-            timestampEpochMs = System.currentTimeMillis(),
+            timestampEpochMs = now,
             isAutoCaptured = false,
+            sourcePackage = null,
             externalReference = null,
+            recurringRuleId = null,
+            importBatchId = null,
             transferGroupId = if (tx.type == TransactionType.TRANSFER) UUID.randomUUID().toString() else null,
-            createdAtEpochMs = System.currentTimeMillis(),
-            updatedAtEpochMs = System.currentTimeMillis()
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now
         )
-    )
+        saveTransaction(copyTx, existingSplits.map { it.copy(id = 0, transactionId = 0) })
+    }
+
+    suspend fun auditLedger(): List<LedgerAuditIssue> {
+        return AccountingEngine.auditLedger(
+            accounts = accountDao.getAllAccountsSync(),
+            categories = categoryDao.getAllSync(),
+            transactions = transactionDao.getAllSync(),
+            splits = splitDao.getAllSync()
+        )
+    }
+
+    suspend fun repairBrokenCategoryLink(txId: Long) = db.withTransaction {
+        val tx = transactionDao.getById(txId) ?: return@withTransaction
+        transactionDao.update(tx.copy(categoryId = null, updatedAtEpochMs = System.currentTimeMillis()))
+    }
 
     suspend fun bulkDeleteTransactions(ids: List<Long>) = db.withTransaction {
         val now = System.currentTimeMillis()
@@ -494,16 +647,19 @@ class WalletRepository(private val db: WalletDatabase) {
             accountMap[csvName.trim().lowercase()] = targetId
         }
 
-        // Create missing accounts (preserving any user-specified opening balance)
+        // Create missing accounts (preserving any user-specified opening balance & currency)
         for (missingName in preview.missingAccounts) {
             val key = missingName.trim().lowercase()
             if (!accountMap.containsKey(key)) {
                 val opening = newAccountOpeningBalances[missingName] ?: 0L
+                val inferredCurrency = validRows.firstOrNull { it.accountName.equals(missingName, true) }?.currencyCode
+                    ?: validRows.firstOrNull { it.targetAccountName.equals(missingName, true) }?.targetCurrencyCode?.takeIf { it.isNotBlank() }
+                    ?: "EUR"
                 val id = accountDao.insert(
                     AccountEntity(
                         name = missingName.trim(),
                         type = AccountType.BANK,
-                        currencyCode = validRows.firstOrNull { it.accountName.equals(missingName, true) }?.currencyCode ?: "EUR",
+                        currencyCode = inferredCurrency,
                         openingBalanceMinor = opening
                     )
                 )
@@ -530,6 +686,9 @@ class WalletRepository(private val db: WalletDatabase) {
             }
         }
 
+        val allAccountsById = accountDao.getAllAccountsSync().associateBy { it.id }
+        val allCatsById = categoryDao.getAllSync().associateBy { it.id }
+
         val batchId = extrasDao.insertImportBatch(
             ImportBatchEntity(
                 sourceFormat = preview.detectedFormat,
@@ -538,34 +697,85 @@ class WalletRepository(private val db: WalletDatabase) {
             )
         )
 
-        val fallbackAccId = accountMap.values.first()
-        val entities = validRows.map { row ->
-            val accId = accountMap[row.accountName.trim().lowercase()] ?: fallbackAccId
+        var importedCount = 0
+        for (row in validRows) {
+            val accId = accountMap[row.accountName.trim().lowercase()]
+                ?: throw IllegalArgumentException("Row ${row.rowNumber}: Account '${row.accountName}' is not mapped.")
+            val targetAccId = if (row.type == TransactionType.TRANSFER) {
+                accountMap[row.targetAccountName.trim().lowercase()]
+                    ?: throw IllegalArgumentException("Row ${row.rowNumber}: Transfer destination '${row.targetAccountName}' is not mapped.")
+            } else null
+
             val catType = if (row.type == TransactionType.INCOME) TransactionType.INCOME else TransactionType.EXPENSE
-            val catId = row.categoryName.takeIf { it.isNotBlank() }?.let {
+            val catId = row.categoryName.takeIf { it.isNotBlank() && (row.type == TransactionType.EXPENSE || row.type == TransactionType.INCOME) }?.let {
                 categoryMap["${it.trim().lowercase()}|${catType.name}"]
             }
             val epochMs = LocalDateTime.of(row.date!!, row.time).atZone(zoneId).toInstant().toEpochMilli()
-            TransactionEntity(
+            val now = System.currentTimeMillis()
+            val candidate = TransactionEntity(
                 type = row.type,
                 amountMinor = row.amountMinor,
                 currencyCode = row.currencyCode,
                 accountId = accId,
+                targetAccountId = targetAccId,
+                targetAmountMinor = if (row.type == TransactionType.TRANSFER) row.targetAmountMinor else null,
+                targetCurrencyCode = if (row.type == TransactionType.TRANSFER) row.targetCurrencyCode.takeIf { it.isNotBlank() } else null,
+                transferFeeMinor = if (row.type == TransactionType.TRANSFER) row.transferFeeMinor else 0L,
+                transferGroupId = if (row.type == TransactionType.TRANSFER) UUID.randomUUID().toString() else null,
                 categoryId = catId,
                 merchant = row.merchant,
                 notes = row.notes,
                 paymentMethod = row.paymentMethod,
                 timestampEpochMs = epochMs,
                 tagsCsv = row.tagsCsv,
-                importBatchId = batchId
+                externalReference = row.externalReference,
+                importBatchId = batchId,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
             )
+            val rowSplits = row.splits.mapNotNull { sp ->
+                val spCatId = categoryMap["${sp.categoryName.trim().lowercase()}|${catType.name}"] ?: return@mapNotNull null
+                TransactionSplitEntity(transactionId = 0, categoryId = spCatId, amountMinor = sp.amountMinor, note = sp.note)
+            }
+            val validated = when (val v = AccountingEngine.validateTransaction(candidate, rowSplits, allAccountsById, allCatsById)) {
+                is TransactionValidationResult.Valid -> v
+                is TransactionValidationResult.Invalid -> throw IllegalArgumentException("Row ${row.rowNumber}: ${v.message}")
+            }
+            val txId = transactionDao.insert(validated.normalizedTx)
+            if (validated.normalizedSplits.isNotEmpty()) {
+                splitDao.insertAll(validated.normalizedSplits.map { it.copy(id = 0, transactionId = txId) })
+            }
+            importedCount++
         }
-        transactionDao.insertAll(entities)
-        batchId to entities.size
+        batchId to importedCount
     }
 
-    suspend fun undoImportBatch(batchId: Long) = db.withTransaction {
-        transactionDao.deleteByImportBatch(batchId)
+    /**
+     * Undoes an imported CSV batch cleanly: deletes unedited rows & their splits, records sync tombstones,
+     * and preserves any rows that the user manually edited after import (returning count deleted vs skipped).
+     */
+    suspend fun undoImportBatchSafely(batchId: Long): Pair<Int, Int> = db.withTransaction {
+        val batchTxs = transactionDao.getAllSync().filter { it.importBatchId == batchId }
+        val now = System.currentTimeMillis()
+        var deleted = 0
+        var skippedEdited = 0
+        for (tx in batchTxs) {
+            if (tx.updatedAtEpochMs > tx.createdAtEpochMs + 1000L) {
+                // User edited this imported row later -> preserve it and detach batch link
+                transactionDao.update(tx.copy(importBatchId = null))
+                skippedEdited++
+            } else {
+                extrasDao.upsertTombstone(SyncTombstoneEntity("TRANSACTION", tx.syncUuid, now))
+                splitDao.deleteForTransaction(tx.id)
+                transactionDao.deleteById(tx.id)
+                deleted++
+            }
+        }
         extrasDao.markBatchUndone(batchId)
+        deleted to skippedEdited
+    }
+
+    suspend fun undoImportBatch(batchId: Long) {
+        undoImportBatchSafely(batchId)
     }
 }

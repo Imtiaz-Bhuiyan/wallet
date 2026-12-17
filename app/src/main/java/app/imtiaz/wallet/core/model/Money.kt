@@ -28,7 +28,10 @@ object CurrencyCatalog {
         CurrencyInfo("INR", "₹", "Indian Rupee", 2),
         CurrencyInfo("CAD", "CA$", "Canadian Dollar", 2),
         CurrencyInfo("AUD", "A$", "Australian Dollar", 2),
-        CurrencyInfo("TRY", "₺", "Turkish Lira", 2)
+        CurrencyInfo("TRY", "₺", "Turkish Lira", 2),
+        CurrencyInfo("KWD", "KD", "Kuwaiti Dinar", 3),
+        CurrencyInfo("BHD", "BD", "Bahraini Dinar", 3),
+        CurrencyInfo("OMR", "OMR", "Omani Rial", 3)
     )
 
     private val byCode: Map<String, CurrencyInfo> = supported.associateBy { it.code }
@@ -58,6 +61,24 @@ data class MoneyFormatConfig(
 object MoneyMath {
 
     private val POW10 = longArrayOf(1L, 10L, 100L, 1_000L, 10_000L)
+
+    fun safeAdd(a: Long, b: Long): Long? = try {
+        Math.addExact(a, b)
+    } catch (_: ArithmeticException) {
+        null
+    }
+
+    fun safeSubtract(a: Long, b: Long): Long? = try {
+        Math.subtractExact(a, b)
+    } catch (_: ArithmeticException) {
+        null
+    }
+
+    fun safeMultiply(a: Long, b: Long): Long? = try {
+        Math.multiplyExact(a, b)
+    } catch (_: ArithmeticException) {
+        null
+    }
 
     fun factorFor(currencyCode: String): Long {
         val digits = CurrencyCatalog.minorDigitsOf(currencyCode).coerceIn(0, 4)
@@ -118,13 +139,19 @@ object MoneyMath {
             }
             lastComma >= 0 -> {
                 val after = body.substring(lastComma + 1)
-                if (after.length == 3 && body.count { it == ',' } >= 1 && body.substring(0, lastComma).isNotEmpty() && after.all { it.isDigit() } && body.indexOf(',') != body.lastIndexOf(',')) {
+                val commaCount = body.count { it == ',' }
+                if (after.length == 3 && commaCount >= 2 && body.substring(0, lastComma).isNotEmpty() && after.all { it.isDigit() }) {
                     body.replace(",", "")
-                } else {
+                } else if (commaCount == 1 && after.length <= 3 && after.isNotEmpty() && after.all { it.isDigit() }) {
                     body.replace(',', '.')
+                } else {
+                    return null
                 }
             }
-            else -> body
+            else -> {
+                val dotCount = body.count { it == '.' }
+                if (dotCount > 1) return null else body
+            }
         }
 
         return if (Regex("^\\d+(\\.\\d+)?$").matches(result)) "$sign$result" else null

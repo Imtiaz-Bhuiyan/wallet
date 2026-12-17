@@ -119,6 +119,7 @@ class BudgetAlertWorker(
         if (budgets.isEmpty()) return Result.success()
 
         val allTx = app.container.database.transactionDao().getAllSync()
+        val splitsByTxId = app.container.database.transactionSplitDao().getAllSync().groupBy { it.transactionId }
         val today = LocalDate.now()
 
         for (budget in budgets) {
@@ -127,7 +128,8 @@ class BudgetAlertWorker(
                 transactions = allTx,
                 today = today,
                 weekStartsMonday = prefs.weekStartsMonday,
-                financialMonthStartDay = prefs.financialMonthStartDay
+                financialMonthStartDay = prefs.financialMonthStartDay,
+                splitsByTxId = splitsByTxId
             )
             val pct = (status.percentUsed * 100f).roundToInt()
             val thresholds = listOfNotNull(
