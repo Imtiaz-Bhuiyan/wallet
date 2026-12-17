@@ -57,12 +57,15 @@ class WalletInstrumentedUiTest {
         waitForText("Analytics")
         captureDeviceScreenshot("04_analytics_dark")
 
-        // More hub
+        // More hub (grouped by Daily Tools, Planning & Reports, Automation, Data & Sync, Settings)
         composeRule.onNodeWithContentDescription("More").performClick()
-        waitForText("Auto Capture")
+        waitForText("DAILY TOOLS")
         captureDeviceScreenshot("05_more_dark")
 
-        // Open Auto Capture & switch to Parser Lab
+        // Scroll to Auto Capture, open it, & switch to Parser Lab
+        composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
+            .performScrollToNode(hasText("Auto Capture"))
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Auto Capture").performClick()
         waitForText("Auto Capture")
         composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
@@ -73,7 +76,7 @@ class WalletInstrumentedUiTest {
 
         // Navigate back to More using top-bar Back button
         composeRule.onNodeWithContentDescription("Back").performClick()
-        waitForText("Auto Capture")
+        waitForText("More")
 
         // Scroll MoreHub LazyVerticalGrid to the bottom ("Preferences") so "Appearance" sits well above the floating nav bar
         composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
@@ -155,25 +158,40 @@ class WalletInstrumentedUiTest {
             )
         }
 
-        // Grant notification listener access to our debug package
+        // Grant POST_NOTIFICATIONS to the synthetic bank notifier on Android 13/14+ and enable Wallet's NotificationListenerService
+        instrumentation.uiAutomation.executeShellCommand("pm grant app.imtiaz.testbanknotifier android.permission.POST_NOTIFICATIONS").close()
+        instrumentation.uiAutomation.executeShellCommand("appops set app.imtiaz.testbanknotifier POST_NOTIFICATION allow").close()
         val comp = "${instrumentation.targetContext.packageName}/app.imtiaz.wallet.service.WalletNotificationListenerService"
         instrumentation.uiAutomation.executeShellCommand("cmd notification allow_listener $comp").close()
-        Thread.sleep(1_200)
+
+        // Wait up to 8 seconds for Android to bind WalletNotificationListenerService
+        val bindDeadline = System.currentTimeMillis() + 8_000L
+        while (!app.imtiaz.wallet.service.WalletNotificationListenerService.isConnected.value &&
+            System.currentTimeMillis() < bindDeadline
+        ) {
+            Thread.sleep(250)
+        }
+        org.junit.Assert.assertTrue(
+            "WalletNotificationListenerService failed to bind after cmd notification allow_listener",
+            app.imtiaz.wallet.service.WalletNotificationListenerService.isConnected.value
+        )
 
         // 1. Send OTP (must be dropped without saving)
         instrumentation.uiAutomation.executeShellCommand(
             "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
-                "--es title 'LHV' --es text 'Your verification code is 918273. Do not share.'"
+                "--ei id 9001 --es title 'LHV' --es text 'Your verification code is 918273. Do not share.'"
         ).close()
+        Thread.sleep(300)
         // 2. Send Declined card alert (must NOT create a ledger transaction)
         instrumentation.uiAutomation.executeShellCommand(
             "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
-                "--es title 'LHV' --es text 'Payment of EUR 19.99 at Wolt declined'"
+                "--ei id 9002 --es title 'LHV' --es text 'Payment of EUR 19.99 at Wolt declined'"
         ).close()
+        Thread.sleep(300)
         // 3. Send valid approved bank payment (must be captured into Room DB)
         instrumentation.uiAutomation.executeShellCommand(
             "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
-                "--es title 'LHV' --es text 'Card payment of EUR 12.50 at Rimi Ref:CI-TEST-300'"
+                "--ei id 9003 --es title 'LHV' --es text 'Card payment of EUR 12.50 at Rimi Ref:CI-TEST-300'"
         ).close()
 
         // Wait up to 12 seconds for real NotificationListenerService to persist the Rimi capture
