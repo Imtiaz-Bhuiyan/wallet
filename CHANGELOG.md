@@ -5,6 +5,39 @@ This project adheres to [Semantic Versioning](https://semver.org/) and increment
 
 ---
 
+## [3.0.0] — 2026-12-17
+### Financial Integrity & Accounting Core
+- Introduced centralized **`AccountingEngine`** shared across manual entry, edits, imports, captures, recurring rules, undo, analytics, insights, budgets, widgets, PDF reports, and sync:
+  - Enforces strict transfer validation at the repository boundary (distinct source/destination accounts, currency matching, explicit cross-currency credited amounts, non-negative transfer fees).
+  - Counts transfer fees once in spending and excludes internal transfer principals from income/spending totals.
+  - Reconciles split allocations across budgets, budget alerts, analytics, insights, category filters, exports, and widgets, including uncategorised amounts.
+  - Adds non-destructive **Ledger Health Audit** (`auditLedger`) with previewed, user-confirmed repairs.
+- Hardened **Auto Capture & Duplicate Detection**:
+  - Checks approved package status before extracting notification extras.
+  - Serializes ingestion and approvals via `Mutex` + Room transactions for strict idempotency (prevents concurrent or post-restart double-posting).
+  - Never falls back to the first account on unmatched cards, ambiguous last-4 digits, or currency conflicts.
+  - Excludes `NEEDS_CLARIFICATION`, `DUPLICATE`, `TRANSFER`, unmatched accounts, and currency conflicts from **Approve All** in both UI and repository.
+  - Distinguishes repeated purchases with distinct verified references even when Android reuses a `notificationKey`.
+- **Complete Atomic Undo:** Undoing a newly created transaction with a recurring rule or template removes only the newly created records; undoing a deletion restores parent, splits, capture links, and sync tombstones atomically.
+- **Balances, Budgets & Currencies:**
+  - Isolated per-account monthly cash flow, balance change, and true balance history sparkline on every Home carousel slide.
+  - Multi-currency `All Accounts` grouping (never sums raw EUR + USD without an explicit rate).
+  - User-selectable Primary Home Budget with `NO_BUDGET` / `ON_TRACK` / `EXHAUSTED` / `OVERSPENT` states and exact floor-divided daily allowance + remainder preservation.
+  - Added 3-decimal currencies (`KWD`, `BHD`, `OMR`), checked minor-unit arithmetic (`safeAdd`/`safeSubtract`/`safeMultiply`), and DST/midnight half-open date ranges.
+
+### Imports, Backups, Cloud Sync & Exports
+- Upgraded **CSV Import/Export** to backward-compatible **Wallet CSV v3** preserving transfer targets, cross-currency amounts, fees, signed adjustments, references, and splits while keeping **Saldori CSV** working identically; added in-file & account-scoped duplicate detection, ambiguous date diagnostics (`row`/`column`/`value`/`suggestion`), and post-import edit preservation on batch undo.
+- Hardened **Backup & Restore** (`schemaVersion = 3`): rejects unsupported future schemas, distinguishes same-name multi-currency accounts during Merge, remaps splits/budgets/goals/rules/debts cleanly, and preserves existing ledgers on failed restores.
+- Added **split allocation sync** (`SyncSplitDto`) to **Encrypted Google Drive Sync**.
+- Removed the silent 400-row cutoff from **PDF Financial Reports**, paginating all rows with reconciled per-currency totals and emitting export success only after closing the output stream cleanly.
+
+### UI, UX, Accessibility & Release Hardening
+- **Home:** Toned-down Dark Mode summary card saturation, removed duplicate monthly net from bottom bar, renamed `TODAY` to `SPENT TODAY`, default section order brings Recent Activity above Insights for new users (preserving existing users' saved layouts), dotted fill under true balance trends (flat baseline when empty), single-card snapped Insights pager with dots, optional Upcoming Bills card, live layout preview + **Reset layout** + Primary Budget selector + opt-in Pixel Wallet mascot.
+- **Transaction Entry, Activity, More, Receipts & Analytics:** Sticky Save bar for no-scroll purchase entry, `Done` advances focus to Merchant, expandable groups, live split remainder feedback, `rememberSaveable` draft retention, discard confirmation; visible Activity overflow menu (Edit/Duplicate/Delete) & split portion labels; grouped plain-language More hub; local downsampled **Receipt Gallery**, selectable **Monthly Report**, and **Ledger Audit**; unified scoped Analytics with tap tooltips, Income/Expense/Net period comparisons, and text equivalents.
+- **Updater, Manifests & CI:** Strict edition & SHA-256 verification in `UpdateVerifier` (zero cross-edition fallback), stripped `REQUEST_INSTALL_PACKAGES` from `play` manifests, added merged-manifest assertions and end-to-end synthetic `NotificationListenerService` + 501-row PDF emulator verification to CI, plus reproducible `.github/workflows/benchmark.yml`.
+
+---
+
 ## [2.2.1] — 2026-12-16
 ### Changed
 - Decluttered the Home Dashboard top header by removing redundant Privacy Eye and Auto Capture inbox buttons (privacy hide/reveal stays inside the Balance Card; Auto Capture remains in **More**).

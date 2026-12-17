@@ -70,9 +70,26 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     val recentTransactions: StateFlow<List<TransactionEntity>> = walletRepo.observeRecentTransactions(80)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val yearStartMs = LocalDate.now().minusYears(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    val analyticsTransactions: StateFlow<List<TransactionEntity>> = walletRepo
-        .observeTransactionsInRange(yearStartMs, Long.MAX_VALUE / 2)
+    private val _currentDate = MutableStateFlow(LocalDate.now())
+    val currentDate: StateFlow<LocalDate> = _currentDate.asStateFlow()
+
+    fun refreshCurrentDate() {
+        val now = LocalDate.now()
+        if (_currentDate.value != now) {
+            _currentDate.value = now
+        }
+    }
+
+    val allSplitsByTxId: StateFlow<Map<Long, List<TransactionSplitEntity>>> = walletRepo.observeAllSplits()
+        .map { list -> list.groupBy { it.transactionId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val analyticsTransactions: StateFlow<List<TransactionEntity>> = _currentDate
+        .flatMapLatest { today ->
+            val twoYearsStartMs = today.minusYears(2).minusDays(7)
+                .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            walletRepo.observeTransactionsInRange(twoYearsStartMs, Long.MAX_VALUE / 2)
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val recentMerchants: StateFlow<List<String>> = walletRepo.observeRecentMerchants()
@@ -81,15 +98,21 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     val budgets: StateFlow<List<BudgetEntity>> = walletRepo.observeBudgets()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val budgetStatuses: StateFlow<List<BudgetStatus>> = combine(budgets, analyticsTransactions, prefs) { bList, txs, p ->
-        val today = LocalDate.now()
+    val budgetStatuses: StateFlow<List<BudgetStatus>> = combine(
+        budgets,
+        analyticsTransactions,
+        allSplitsByTxId,
+        prefs,
+        _currentDate
+    ) { bList, txs, splitsMap, p, today ->
         bList.filter { it.isActive }.map { b ->
             BalanceAndBudgetEngine.evaluateBudget(
                 budget = b,
                 transactions = txs,
                 today = today,
                 weekStartsMonday = p.weekStartsMonday,
-                financialMonthStartDay = p.financialMonthStartDay
+                financialMonthStartDay = p.financialMonthStartDay,
+                splitsByTxId = splitsMap
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -97,8 +120,7 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     val goals: StateFlow<List<SavingsGoalEntity>> = walletRepo.observeGoals()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val goalProgressList: StateFlow<List<GoalProgress>> = goals.map { list ->
-        val today = LocalDate.now()
+    val goalProgressList: StateFlow<List<GoalProgress>> = combine(goals, _currentDate) { list, today ->
         list.map { g -> BalanceAndBudgetEngine.evaluateGoal(g, emptyList(), today) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -150,67 +172,108 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
         _activityFilter.value = filter
     }
 
-    // Home Dashboard derived state
-    val homeState: StateFlow<HomeDashboardUiState> = combine(
+    private data class HomeCoreInputs(
+        val prefs: UserPreferences,
+        val accounts: List<AccountWithBalance>,
+        val categories: List<CategoryEntity>,
+        val transactions: List<TransactionEntity>,
+        val splitsByTxId: Map<Long, List<TransactionSplitEntity>>
+    )
+
+    private data class HomeAuxInputs(
+        val budgetStatuses: List<BudgetStatus>,
+        val recurringRules: List<RecurringRuleEntity>,
+        val pendingCaptures: Int,
+        val exchangeRates: List<ExchangeRateEntity>,
+        val today: LocalDate
+    )
+
+    private val homeCoreInputs: Flow<HomeCoreInputs> = combine(
         prefs,
         activeAccounts,
         categories,
         analyticsTransactions,
+        allSplitsByTxId,
+        ::HomeCoreInputs
+    )
+
+    private val homeAuxInputs: Flow<HomeAuxInputs> = combine(
         budgetStatuses,
         recurringRules,
-        pendingCapturesCount
-    ) { arr ->
-        val p = arr[0] as UserPreferences
-        @Suppress("UNCHECKED_CAST") val accs = arr[1] as List<AccountWithBalance>
-        @Suppress("UNCHECKED_CAST") val cats = arr[2] as List<CategoryEntity>
-        @Suppress("UNCHECKED_CAST") val txs = arr[3] as List<TransactionEntity>
-        @Suppress("UNCHECKED_CAST") val bStatuses = arr[4] as List<BudgetStatus>
-        @Suppress("UNCHECKED_CAST") val recRules = arr[5] as List<RecurringRuleEntity>
-        val pendingCap = arr[6] as Int
+        pendingCapturesCount,
+        exchangeRates,
+        _currentDate,
+        ::HomeAuxInputs
+    )
+
+    // Home Dashboard derived state — strictly typed, zero unchecked casts
+    val homeState: StateFlow<HomeDashboardUiState> = combine(homeCoreInputs, homeAuxInputs) { core, aux ->
+        val p = core.prefs
+        val accs = core.accounts
+        val cats = core.categories
+        val txs = core.transactions
+        val splitsMap = core.splitsByTxId
+        val bStatuses = aux.budgetStatuses
+        val recRules = aux.recurringRules
+        val today = aux.today
 
         val zone = ZoneId.systemDefault()
-        val today = LocalDate.now()
         val (monthStart, monthEnd) = BalanceAndBudgetEngine.periodBounds(
             BudgetPeriod.MONTHLY,
             today,
             p.weekStartsMonday,
             p.financialMonthStartDay
         )
+        val (monthStartMs, monthEndExclMs) = BalanceAndBudgetEngine.halfOpenRangeEpochMs(monthStart, monthEnd, zone)
+        val (todayStartMs, todayEndExclMs) = BalanceAndBudgetEngine.halfOpenRangeEpochMs(today, today, zone)
         val cur = p.defaultCurrency
-        val monthTxs = txs.filter { tx ->
-            val d = Instant.ofEpochMilli(tx.timestampEpochMs).atZone(zone).toLocalDate()
-            tx.currencyCode.equals(cur, true) && !d.isBefore(monthStart) && !d.isAfter(monthEnd)
-        }
-        val todayExp = monthTxs.filter {
-            it.type == TransactionType.EXPENSE &&
-                Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).toLocalDate() == today
-        }.sumOf { it.amountMinor }
-        val monthInc = monthTxs.filter { it.type == TransactionType.INCOME }.sumOf { it.amountMinor }
-        val monthExp = monthTxs.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountMinor }
-        val primaryBudget = bStatuses.firstOrNull { it.budget.categoryId == null } ?: bStatuses.firstOrNull()
 
-        // Build 10-point balance sparkline over last 10 days
-        val currentTotal = BalanceAndBudgetEngine.totalBalanceForCurrency(accs, cur)
-        val dailyNet = (0..9).map { offset ->
-            val d = today.minusDays(offset.toLong())
-            val dayDelta = txs.filter {
-                it.currencyCode.equals(cur, true) &&
-                    Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).toLocalDate() == d
-            }.sumOf {
-                when (it.type) {
-                    TransactionType.INCOME -> it.amountMinor
-                    TransactionType.EXPENSE -> -it.amountMinor
-                    else -> 0L
-                }
-            }
-            dayDelta
+        val monthTxs = txs.filter { tx ->
+            tx.currencyCode.equals(cur, true) &&
+                tx.timestampEpochMs >= monthStartMs &&
+                tx.timestampEpochMs < monthEndExclMs
         }
-        val sparkline = mutableListOf<Long>()
-        var running = currentTotal
-        for (i in 0..9) {
-            sparkline.add(0, running)
-            running -= dailyNet[i]
-        }
+        val todayExp = monthTxs
+            .filter { it.timestampEpochMs in todayStartMs until todayEndExclMs }
+            .sumOf { AccountingEngine.spendingForTransaction(it) }
+        val monthInc = monthTxs.sumOf { AccountingEngine.incomeForTransaction(it) }
+        val monthExp = monthTxs.sumOf { AccountingEngine.spendingForTransaction(it) }
+
+        val primaryBudget = BalanceAndBudgetEngine.selectPrimaryBudget(
+            statuses = bStatuses,
+            primaryBudgetId = p.primaryBudgetId,
+            accountId = p.defaultAccountId,
+            currencyCode = cur
+        )
+
+        val slides = BalanceAndBudgetEngine.buildHomeSlideMetrics(
+            accounts = accs,
+            transactions = txs,
+            defaultCurrency = cur,
+            today = today,
+            zoneId = zone,
+            weekStartsMonday = p.weekStartsMonday,
+            financialMonthStartDay = p.financialMonthStartDay
+        )
+
+        val groupedBalances = BalanceAndBudgetEngine.groupIncludedBalancesByCurrency(accs)
+        val convertedAggregate = if (groupedBalances.size > 1) {
+            BalanceAndBudgetEngine.convertGroupedBalances(
+                groups = groupedBalances,
+                targetCurrency = cur,
+                rates = aux.exchangeRates
+            )
+        } else null
+
+        val accountsById = accs.associate { it.account.id to it.account }
+        val upcoming = BalanceAndBudgetEngine.upcomingBills(
+            rules = recRules,
+            transactions = txs,
+            accountsById = accountsById,
+            today = today,
+            zoneId = zone,
+            horizonDays = 14L
+        )
 
         val insights = InsightsEngine.generate(
             transactions = txs,
@@ -221,25 +284,64 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
             moneyConfig = p.moneyFormatConfig(respectPrivacy = true),
             today = today,
             weekStartsMonday = p.weekStartsMonday,
-            zoneId = zone
+            zoneId = zone,
+            splitsByTxId = splitsMap,
+            primaryBudgetId = p.primaryBudgetId
         )
 
+        val allSlide = slides.firstOrNull()
         HomeDashboardUiState(
             prefs = p,
             accounts = accs,
+            slides = slides,
+            groupedBalances = groupedBalances,
+            convertedAggregate = convertedAggregate,
             categoriesById = cats.associateBy { it.id },
+            splitsByTxId = splitsMap,
             recentTransactions = txs.take(20),
             todayExpenseMinor = todayExp,
             monthIncomeMinor = monthInc,
             monthExpenseMinor = monthExp,
             monthNetMinor = monthInc - monthExp,
+            primaryBudget = primaryBudget,
+            allBudgets = bStatuses,
             remainingBudgetMinor = primaryBudget?.remainingMinor,
             dailyAllowanceMinor = primaryBudget?.dailyAllowanceMinor,
-            balanceTrendPoints = sparkline,
+            balanceTrendPoints = allSlide?.balanceHistoryPoints.orEmpty(),
             insights = insights,
-            pendingCapturesCount = pendingCap
+            upcomingBills = upcoming,
+            pendingCapturesCount = aux.pendingCaptures
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeDashboardUiState())
+
+    // Ledger health audit state
+    private val _ledgerAuditIssues = MutableStateFlow<List<LedgerAuditIssue>>(emptyList())
+    val ledgerAuditIssues: StateFlow<List<LedgerAuditIssue>> = _ledgerAuditIssues.asStateFlow()
+
+    fun refreshLedgerAudit() = viewModelScope.launch {
+        _ledgerAuditIssues.value = walletRepo.auditLedger()
+    }
+
+    fun repairBrokenCategoryLink(txId: Long) = viewModelScope.launch {
+        walletRepo.repairBrokenCategoryLink(txId)
+        _ledgerAuditIssues.value = walletRepo.auditLedger()
+        notifyWidgets()
+        _snackbarEvents.emit(SnackbarUndoAction("Cleared broken category reference"))
+    }
+
+    fun resetDashboardLayout() = viewModelScope.launch {
+        prefsRepo.resetDashboardLayout()
+        _snackbarEvents.emit(SnackbarUndoAction("Dashboard layout reset to default"))
+    }
+
+    fun setPrimaryBudgetId(budgetId: Long?) = viewModelScope.launch {
+        prefsRepo.setPrimaryBudgetId(budgetId)
+        notifyWidgets()
+    }
+
+    fun setPixelMascotEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setPixelMascotEnabled(enabled)
+    }
 
     // Updates state
     private val _updatesState = MutableStateFlow(AppUpdatesUiState())
@@ -311,65 +413,60 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
         previousCategoryId: Long?
     ) = viewModelScope.launch {
         val isNew = tx.id == 0L
-        val savedId = walletRepo.saveTransaction(tx, splits, previousCategoryId)
-        prefsRepo.setLastSelectedAccountId(tx.accountId)
+        val priorTx = if (!isNew) container.database.transactionDao().getById(tx.id) else null
+        val priorSplits = if (!isNew) walletRepo.getSplitsForTransaction(tx.id) else emptyList()
 
-        if (repeatFrequency != null) {
-            val baseDate = Instant.ofEpochMilli(tx.timestampEpochMs).atZone(ZoneId.systemDefault()).toLocalDate()
-            val next = BalanceAndBudgetEngine.nextDueDate(baseDate, repeatFrequency, 1)
-            walletRepo.saveRecurringRule(
-                RecurringRuleEntity(
-                    title = tx.merchant.ifBlank { "Recurring ${tx.type.name.lowercase()}" },
-                    type = tx.type,
-                    amountMinor = tx.amountMinor,
-                    currencyCode = tx.currencyCode,
-                    accountId = tx.accountId,
-                    targetAccountId = tx.targetAccountId,
-                    categoryId = tx.categoryId,
-                    paymentMethod = tx.paymentMethod,
-                    merchant = tx.merchant,
-                    notes = tx.notes,
-                    frequency = repeatFrequency,
-                    nextDueEpochDay = next.toEpochDay(),
-                    autoPost = true
+        val result = runCatching {
+            if (isNew) {
+                walletRepo.createTransactionWithExtras(
+                    tx = tx,
+                    splits = splits,
+                    repeatFrequency = repeatFrequency,
+                    saveAsTemplate = saveAsTemplate,
+                    previousCategoryId = previousCategoryId
                 )
-            )
+            } else {
+                walletRepo.saveTransaction(tx, splits, previousCategoryId)
+                null
+            }
         }
-        if (saveAsTemplate) {
-            walletRepo.saveTemplate(
-                TransactionTemplateEntity(
-                    name = tx.merchant.ifBlank { "Quick Template" },
-                    type = tx.type,
-                    amountMinor = tx.amountMinor,
-                    currencyCode = tx.currencyCode,
-                    accountId = tx.accountId,
-                    categoryId = tx.categoryId,
-                    merchant = tx.merchant,
-                    paymentMethod = tx.paymentMethod,
-                    notes = tx.notes,
-                    tagsCsv = tx.tagsCsv
+        result.fold(
+            onSuccess = { createToken ->
+                prefsRepo.setLastSelectedAccountId(tx.accountId)
+                notifyWidgets()
+                _snackbarEvents.emit(
+                    SnackbarUndoAction(
+                        message = if (isNew) "Transaction saved" else "Transaction updated",
+                        undoLabel = if (createToken != null || priorTx != null) "Undo" else null,
+                        onUndo = when {
+                            createToken != null -> ({
+                                walletRepo.undoCreatedTransaction(createToken)
+                                notifyWidgets()
+                            })
+                            priorTx != null -> ({
+                                walletRepo.saveTransaction(priorTx, priorSplits)
+                                notifyWidgets()
+                            })
+                            else -> null
+                        }
+                    )
                 )
-            )
-        }
-        notifyWidgets()
-        _snackbarEvents.emit(
-            SnackbarUndoAction(
-                message = if (isNew) "Transaction saved" else "Transaction updated",
-                undoLabel = if (isNew) "Undo" else null,
-                onUndo = if (isNew) ({ walletRepo.deleteTransaction(savedId); notifyWidgets() }) else null
-            )
+            },
+            onFailure = { err ->
+                _snackbarEvents.emit(SnackbarUndoAction(err.message ?: "Could not save transaction"))
+            }
         )
     }
 
     fun deleteTransaction(tx: TransactionEntity) = viewModelScope.launch {
-        val deleted = walletRepo.deleteTransaction(tx.id) ?: return@launch
+        val snapshot = walletRepo.deleteTransactionWithSnapshot(tx.id) ?: return@launch
         notifyWidgets()
         _snackbarEvents.emit(
             SnackbarUndoAction(
                 message = "Transaction deleted",
                 undoLabel = "Undo",
                 onUndo = {
-                    walletRepo.saveTransaction(deleted.copy(id = 0))
+                    walletRepo.restoreDeletedTransaction(snapshot)
                     notifyWidgets()
                 }
             )
@@ -479,16 +576,52 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     // Auto Capture actions
     fun upsertBankApp(cfg: BankAppConfigEntity) = viewModelScope.launch { captureRepo.upsertBankApp(cfg) }
     fun removeBankApp(cfg: BankAppConfigEntity) = viewModelScope.launch { captureRepo.removeBankApp(cfg) }
-    fun approveCapture(id: Long, accId: Long?, catId: Long?, merchant: String?, amountMinor: Long?, type: TransactionType?) =
-        viewModelScope.launch {
-            captureRepo.approveCapture(id, accId, catId, merchant, amountMinor, type)
-            notifyWidgets()
-            _snackbarEvents.emit(SnackbarUndoAction("Captured transaction approved"))
-        }
+    fun approveCapture(
+        id: Long,
+        accId: Long?,
+        catId: Long?,
+        merchant: String?,
+        amountMinor: Long?,
+        type: TransactionType?,
+        targetAccountId: Long? = null,
+        targetAmountMinor: Long? = null,
+        transferFeeMinor: Long = 0L
+    ) = viewModelScope.launch {
+        runCatching {
+            captureRepo.approveCapture(
+                captureId = id,
+                overrideAccountId = accId,
+                overrideCategoryId = catId,
+                overrideMerchant = merchant,
+                overrideAmountMinor = amountMinor,
+                overrideType = type,
+                overrideTargetAccountId = targetAccountId,
+                overrideTargetAmountMinor = targetAmountMinor,
+                overrideTransferFeeMinor = transferFeeMinor
+            )
+        }.fold(
+            onSuccess = {
+                notifyWidgets()
+                _snackbarEvents.emit(SnackbarUndoAction("Captured transaction approved"))
+            },
+            onFailure = { err ->
+                _snackbarEvents.emit(SnackbarUndoAction(err.message ?: "Could not approve capture"))
+            }
+        )
+    }
+
     fun bulkApproveCaptures(ids: List<Long>) = viewModelScope.launch {
-        val n = captureRepo.bulkApprove(ids)
+        val summary = captureRepo.bulkApproveWithSummary(ids)
         notifyWidgets()
-        _snackbarEvents.emit(SnackbarUndoAction("Approved $n captured transactions"))
+        val msg = when {
+            summary.approvedCount == 0 && summary.skippedCount > 0 ->
+                "0 approved • ${summary.skippedCount} require review first"
+            summary.skippedCount > 0 ->
+                "Approved ${summary.approvedCount} • ${summary.skippedCount} kept in review"
+            else ->
+                "Approved ${summary.approvedCount} captured transactions"
+        }
+        _snackbarEvents.emit(SnackbarUndoAction(msg))
     }
     fun rejectCapture(id: Long) = viewModelScope.launch { captureRepo.rejectCapture(id) }
     fun undoAutoCapture(id: Long) = viewModelScope.launch {
@@ -517,21 +650,48 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
         openingBalances: Map<String, Long>,
         skipDuplicates: Boolean
     ) = viewModelScope.launch {
-        val (batchId, count) = walletRepo.commitCsvImport(fileName, preview, accountOverrides, openingBalances, skipDuplicates)
-        notifyWidgets()
-        _snackbarEvents.emit(
-            SnackbarUndoAction(
-                message = "Imported $count transactions",
-                undoLabel = if (batchId > 0L) "Undo" else null,
-                onUndo = if (batchId > 0L) ({ walletRepo.undoImportBatch(batchId); notifyWidgets() }) else null
+        runCatching {
+            walletRepo.commitCsvImport(
+                fileName = fileName,
+                preview = preview,
+                accountMappingOverrides = accountOverrides,
+                newAccountOpeningBalances = openingBalances,
+                skipDuplicates = skipDuplicates
             )
+        }.fold(
+            onSuccess = { (batchId, count) ->
+                notifyWidgets()
+                _snackbarEvents.emit(
+                    SnackbarUndoAction(
+                        message = "Imported $count transactions",
+                        undoLabel = if (batchId > 0L) "Undo" else null,
+                        onUndo = if (batchId > 0L) ({
+                            val (deletedCount, preservedEditedCount) = walletRepo.undoImportBatchSafely(batchId)
+                            notifyWidgets()
+                            if (preservedEditedCount > 0) {
+                                _snackbarEvents.emit(
+                                    SnackbarUndoAction("Undid $deletedCount rows • kept $preservedEditedCount edited rows")
+                                )
+                            }
+                        }) else null
+                    )
+                )
+            },
+            onFailure = { err ->
+                _snackbarEvents.emit(SnackbarUndoAction("CSV import failed: ${err.message}"))
+            }
         )
     }
 
     fun undoImportBatch(batchId: Long) = viewModelScope.launch {
-        walletRepo.undoImportBatch(batchId)
+        val (deletedCount, preservedEditedCount) = walletRepo.undoImportBatchSafely(batchId)
         notifyWidgets()
-        _snackbarEvents.emit(SnackbarUndoAction("Import batch undone"))
+        val msg = if (preservedEditedCount > 0) {
+            "Removed $deletedCount imported rows • preserved $preservedEditedCount edited rows"
+        } else {
+            "Import batch undone ($deletedCount rows removed)"
+        }
+        _snackbarEvents.emit(SnackbarUndoAction(msg))
     }
 
     fun importJsonBytes(bytes: ByteArray) = viewModelScope.launch {
@@ -551,42 +711,83 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun exportCsvToUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
-        val txs = container.database.transactionDao().getAllSync()
-        val accs = container.database.accountDao().getAllAccountsSync().associateBy { it.id }
-        val cats = container.database.categoryDao().getAllSync().associateBy { it.id }
-        val csv = CsvImportExportEngine.exportToCsv(txs, accs, cats)
-        app.contentResolver.openOutputStream(uri)?.use { it.write(csv.toByteArray(Charsets.UTF_8)) }
+        val res = runCatching {
+            val txs = container.database.transactionDao().getAllSync()
+            val accs = container.database.accountDao().getAllAccountsSync().associateBy { it.id }
+            val cats = container.database.categoryDao().getAllSync().associateBy { it.id }
+            val splits = container.database.transactionSplitDao().getAllSync().groupBy { it.transactionId }
+            val csv = CsvImportExportEngine.exportToCsv(txs, accs, cats, splits)
+            val stream = app.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open destination file for writing.")
+            stream.use {
+                it.write(csv.toByteArray(Charsets.UTF_8))
+                it.flush()
+            }
+            txs.size
+        }
+        res.fold(
+            onSuccess = { count -> _snackbarEvents.emit(SnackbarUndoAction("Exported $count transactions to Wallet CSV")) },
+            onFailure = { err -> _snackbarEvents.emit(SnackbarUndoAction("CSV export failed: ${err.message}")) }
+        )
     }
 
     fun exportJsonToUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
-        val payload = backupRepo.buildCurrentPayload()
-        val json = BackupEngine.serialize(payload)
-        app.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+        val res = runCatching {
+            val payload = backupRepo.buildCurrentPayload()
+            val json = BackupEngine.serialize(payload)
+            val stream = app.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open destination file for writing.")
+            stream.use {
+                it.write(json.toByteArray(Charsets.UTF_8))
+                it.flush()
+            }
+            payload.transactions.size
+        }
+        res.fold(
+            onSuccess = { count -> _snackbarEvents.emit(SnackbarUndoAction("Exported full JSON backup ($count transactions)")) },
+            onFailure = { err -> _snackbarEvents.emit(SnackbarUndoAction("JSON export failed: ${err.message}")) }
+        )
     }
 
     fun exportPdfToUri(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
-        val p = prefsRepo.current()
-        val cur = p.defaultCurrency
-        val accs = walletRepo.getAllAccountsWithBalancesSync()
-        val txs = container.database.transactionDao().getAllSync()
-        val cats = container.database.categoryDao().getAllSync().associateBy { it.id }
-        val inc = txs.filter { it.type == TransactionType.INCOME && it.currencyCode.equals(cur, true) }.sumOf { it.amountMinor }
-        val exp = txs.filter { it.type == TransactionType.EXPENSE && it.currencyCode.equals(cur, true) }.sumOf { it.amountMinor }
-        app.contentResolver.openOutputStream(uri)?.use { out ->
-            BackupEngine.writePdfReport(
-                outputStream = out,
-                title = "Financial Report",
-                periodLabel = "All Recorded Activity",
-                currencyCode = cur,
-                totalIncomeMinor = inc,
-                totalExpenseMinor = exp,
-                netSavingsMinor = inc - exp,
-                accounts = accs,
-                transactions = txs.take(400),
-                categoryMap = cats,
-                moneyConfig = p.moneyFormatConfig(respectPrivacy = false)
-            )
+        val res = runCatching {
+            val p = prefsRepo.current()
+            val cur = p.defaultCurrency
+            val accs = walletRepo.getAllAccountsWithBalancesSync()
+            val txs = container.database.transactionDao().getAllSync()
+            val cats = container.database.categoryDao().getAllSync().associateBy { it.id }
+            val splits = container.database.transactionSplitDao().getAllSync().groupBy { it.transactionId }
+            val inc = txs.filter { it.currencyCode.equals(cur, true) }.sumOf { AccountingEngine.incomeForTransaction(it) }
+            val exp = txs.filter { it.currencyCode.equals(cur, true) }.sumOf { AccountingEngine.spendingForTransaction(it) }
+            val stream = app.contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Could not open destination file for writing.")
+            stream.use { out ->
+                val report = BackupEngine.writePdfReport(
+                    outputStream = out,
+                    title = "Financial Report",
+                    periodLabel = "All Recorded Activity (${txs.size} entries)",
+                    currencyCode = cur,
+                    totalIncomeMinor = inc,
+                    totalExpenseMinor = exp,
+                    netSavingsMinor = inc - exp,
+                    accounts = accs,
+                    transactions = txs,
+                    categoryMap = cats,
+                    moneyConfig = p.moneyFormatConfig(respectPrivacy = false),
+                    splitsByTxId = splits
+                )
+                out.flush()
+                report
+            }
         }
+        res.fold(
+            onSuccess = { report ->
+                _snackbarEvents.emit(
+                    SnackbarUndoAction("Exported PDF report (${report.transactionCount} entries, ${report.pageCount} pages)")
+                )
+            },
+            onFailure = { err -> _snackbarEvents.emit(SnackbarUndoAction("PDF export failed: ${err.message}")) }
+        )
     }
 
     fun createBackup(password: String?) = viewModelScope.launch {

@@ -13,15 +13,16 @@ Wallet follows **MVVM + Unidirectional Data Flow (UDF)** with a strict single so
 
 2. **Domain (`app.imtiaz.wallet.domain`)**
    - Pure Kotlin, zero-Android-dependency engines:
-     - `BalanceAndBudgetEngine`
+     - `AccountingEngine` (shared validation, transfer/fee accounting, split allocation expansion, non-destructive ledger audit)
+     - `BalanceAndBudgetEngine` (per-slide balance history, multi-currency grouping, primary budget selection, floor-divided daily allowance + remainder, upcoming bills, half-open DST-safe date ranges)
      - `InsightsEngine`
      - `NotificationParserEngine` & `DuplicateDetector`
      - `CategorisationEngine`
-     - `CsvImportExportEngine`
-     - `BackupEngine`
-     - `CloudSyncEngine` (AES-256-GCM envelope crypto + deterministic Last-Write-Wins & Tombstone merge)
+     - `CsvImportExportEngine` (Saldori CSV + Wallet CSV v3 interchange)
+     - `BackupEngine` (schema v3 validation, future-schema guard, uncapped multi-page PDF plan & writer)
+     - `CloudSyncEngine` (AES-256-GCM envelope crypto + deterministic Last-Write-Wins, split sync & tombstone merge)
      - `ReceiptOcrParser`
-     - `UpdateVerifier`
+     - `UpdateVerifier` (strict edition + SHA-256 verification)
 
 3. **Data, Services & Widgets (`data/repository/`, `service/`, `widget/`)**
    - Repositories: `WalletRepository`, `CaptureRepository`, `BackupRepository`, `CloudSyncRepository`, `UpdateRepository`, `ExchangeRateRepository`.
@@ -30,16 +31,16 @@ Wallet follows **MVVM + Unidirectional Data Flow (UDF)** with a strict single so
    - 7 Jetpack Glance home screen widgets refreshed automatically after local edits or cloud sync pulls.
 
 4. **Features (`feature/`)**
-   - Single reactive `WalletAppViewModel` exposing `StateFlow` & `PagingData` streams to Jetpack Compose screens with adaptive navigation (`WalletFloatingBottomBar` on phones, `WalletAdaptiveNavRail` on tablets/landscape `>= 600dp`).
+   - Reactive `WalletAppViewModel` exposing strictly typed `StateFlow` & `PagingData` streams (no unchecked array casts), collected at each NavHost destination to avoid unnecessary root recompositions, with adaptive navigation (`WalletFloatingBottomBar` on phones, `WalletAdaptiveNavRail` on tablets/landscape `>= 600dp`).
 
-## Dual Edition Flavor Matrix
+## Dual Edition & Distribution Flavor Matrix
 
 Gradle builds combine two product flavor dimensions (`distribution` × `edition`):
 
-- `distribution`: `github` (in-app SHA-256 verified GitHub Releases updater) vs `play` (Google Play distribution variant).
-- `edition`: `standard` (seamless sideload without `BIND_NOTIFICATION_LISTENER_SERVICE`) vs `autocapture` (full local bank notification listener).
+- `distribution`: `github` (in-app SHA-256 verified GitHub Releases updater) vs `play` (Google Play variant with `app/src/play/AndroidManifest.xml` removing `REQUEST_INSTALL_PACKAGES` and disabling GitHub self-updates).
+- `edition`: `standard` (omits `BIND_NOTIFICATION_LISTENER_SERVICE`) vs `autocapture` (full local bank notification listener).
 
-Both `standard` and `autocapture` share `applicationId = "app.imtiaz.wallet.v2"` and the exact same release signing certificate so users can switch editions in place without losing data.
+Both `standard` and `autocapture` share `applicationId = "app.imtiaz.wallet.v2"` and the exact same release signing certificate so users can switch editions in place without losing data. CI verifies all merged manifests automatically.
 
 ## Legacy Wallet (`app.imtiaz.wallet`) Compatibility
 

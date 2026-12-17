@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -u
+set -euo pipefail
 
 chmod +x ./gradlew
 adb shell input keyevent 82 || true
@@ -8,23 +8,29 @@ adb logcat -c || true
 
 mkdir -p emulator-screenshots
 
-./gradlew :app:connectedGithubAutocaptureDebugAndroidTest :test-bank-notifier:installDebug
+# Install synthetic bank notifier BEFORE instrumentation tests and grant POST_NOTIFICATIONS on Android 13/14+
+./gradlew :test-bank-notifier:installDebug
+adb shell pm grant app.imtiaz.testbanknotifier android.permission.POST_NOTIFICATIONS
+adb shell appops set app.imtiaz.testbanknotifier POST_NOTIFICATION allow || true
+
+set +e
+./gradlew :app:connectedGithubAutocaptureDebugAndroidTest
 TEST_STATUS=$?
+set -e
 
 echo "=== ANDROID TEST STATUS: $TEST_STATUS ==="
-if [ "$TEST_STATUS" -ne 0 ]; then
-  echo "=== LOGCAT ERRORS ==="
-  adb logcat -d -v time AndroidRuntime:E TestRunner:I Compose:E *:S | tail -n 120 || true
-  adb exec-out screencap -p > emulator-screenshots/failure_screen.png || true
-fi
-
-# Verify synthetic bank notification delivery end-to-end
-adb shell cmd notification allow_listener app.imtiaz.wallet.v2.debug/app.imtiaz.wallet.service.WalletNotificationListenerService || true
-adb shell "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver --es title 'LHV' --es text 'Card payment of EUR 12.50 at Rimi'" || true
-sleep 3
-
-# Pull all captured screenshots from /sdcard/Download/wallet-screenshots
 adb pull /sdcard/Download/wallet-screenshots/. emulator-screenshots/ || true
 ls -la emulator-screenshots/
 
-exit $TEST_STATUS
+if [ "$TEST_STATUS" -ne 0 ]; then
+  echo "=== LOGCAT ERRORS ==="
+  adb logcat -d -v time AndroidRuntime:E TestRunner:I Compose:E *:S | tail -n 150 || true
+  adb exec-out screencap -p > emulator-screenshots/failure_screen.png || true
+  exit "$TEST_STATUS"
+fi
+
+# Assert expected screenshots were actually generated
+test -s emulator-screenshots/01_home_dark.png
+test -s emulator-screenshots/08_home_light.png
+
+exit 0

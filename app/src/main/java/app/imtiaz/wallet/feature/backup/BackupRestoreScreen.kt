@@ -107,8 +107,8 @@ fun BackupRestoreScreen(
                     Icon(Icons.Outlined.ArrowBack, "Back", tint = colors.textPrimary)
                 }
                 Column {
-                    Text("AES-256-GCM // SAF VAULT", style = WalletTextStyles.dotLabel, color = colors.textSecondary)
-                    Text("Backups & Restore", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                    Text("AES-256-GCM // LOCAL VAULT", style = WalletTextStyles.dotLabel, color = colors.textSecondary)
+                    Text("Local Backups", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                 }
             }
         }
@@ -128,7 +128,7 @@ fun BackupRestoreScreen(
                 Text("LOCAL-FIRST BACKUP", style = WalletTextStyles.dotBadge, color = fg.copy(alpha = 0.72f))
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Backups include all accounts, categories, transactions, budgets, goals, rules, and preferences. Passwords are never stored.",
+                    "Backups include all accounts, categories, transactions, split allocations, budgets, goals, rules, and preferences. Receipt image files stay on this device (links only are stored). Passwords are never saved.",
                     style = MaterialTheme.typography.bodySmall,
                     color = fg.copy(alpha = 0.85f)
                 )
@@ -168,7 +168,7 @@ fun BackupRestoreScreen(
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Backup Folder (SAF)", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
+                        Text("Backup Folder", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                         Text(
                             if (prefs.backupFolderUri.isBlank()) "Internal app backups folder" else "Custom device folder linked",
                             style = MaterialTheme.typography.bodySmall,

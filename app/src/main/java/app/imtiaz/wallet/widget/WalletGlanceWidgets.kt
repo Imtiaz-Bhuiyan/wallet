@@ -24,10 +24,12 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import app.imtiaz.wallet.MainActivity
 import app.imtiaz.wallet.WalletApplication
+import app.imtiaz.wallet.core.model.BudgetPeriod
 import app.imtiaz.wallet.core.model.MoneyFormatConfig
 import app.imtiaz.wallet.core.model.MoneyMath
 import app.imtiaz.wallet.core.model.ThemeMode
 import app.imtiaz.wallet.core.model.TransactionType
+import app.imtiaz.wallet.domain.AccountingEngine
 import app.imtiaz.wallet.domain.BalanceAndBudgetEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -65,20 +67,45 @@ private suspend fun loadSnapshot(context: Context): WidgetSnapshot = withContext
 
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now()
-    val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-    val monthStart = today.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
-    val nowMs = System.currentTimeMillis()
+    val (todayStart, todayEndExclusive) = BalanceAndBudgetEngine.halfOpenRangeEpochMs(today, today, zone)
+    val (monthStartDate, monthEndDate) = BalanceAndBudgetEngine.periodBounds(
+        BudgetPeriod.MONTHLY,
+        today,
+        prefs.weekStartsMonday,
+        prefs.financialMonthStartDay
+    )
+    val (monthStart, monthEndExclusive) = BalanceAndBudgetEngine.halfOpenRangeEpochMs(monthStartDate, monthEndDate, zone)
 
-    val monthTxs = app.container.database.transactionDao().getInRangeSync(monthStart, nowMs + 86_400_000L)
-    val todayExp = monthTxs.filter { it.type == TransactionType.EXPENSE && it.timestampEpochMs >= todayStart && it.currencyCode.equals(cur, true) }.sumOf { it.amountMinor }
-    val monthInc = monthTxs.filter { it.type == TransactionType.INCOME && it.currencyCode.equals(cur, true) }.sumOf { it.amountMinor }
-    val monthExp = monthTxs.filter { it.type == TransactionType.EXPENSE && it.currencyCode.equals(cur, true) }.sumOf { it.amountMinor }
+    val monthTxs = app.container.database.transactionDao().getInRangeSync(monthStart, monthEndExclusive - 1L)
+    val splitsByTxId = app.container.database.transactionSplitDao().getAllSync().groupBy { it.transactionId }
+    val todayExp = monthTxs
+        .filter { it.timestampEpochMs in todayStart until todayEndExclusive && it.currencyCode.equals(cur, true) }
+        .sumOf { AccountingEngine.spendingForTransaction(it) }
+    val monthInc = monthTxs
+        .filter { it.currencyCode.equals(cur, true) }
+        .sumOf { AccountingEngine.incomeForTransaction(it) }
+    val monthExp = monthTxs
+        .filter { it.currencyCode.equals(cur, true) }
+        .sumOf { AccountingEngine.spendingForTransaction(it) }
 
     val budgets = app.container.database.budgetDao().getActiveSync()
-    val primaryBudget = budgets.firstOrNull { it.categoryId == null } ?: budgets.firstOrNull()
-    val budgetStatus = primaryBudget?.let {
-        BalanceAndBudgetEngine.evaluateBudget(it, monthTxs, today, zone, prefs.weekStartsMonday, prefs.financialMonthStartDay)
+    val budgetStatuses = budgets.map {
+        BalanceAndBudgetEngine.evaluateBudget(
+            budget = it,
+            transactions = monthTxs,
+            today = today,
+            zoneId = zone,
+            weekStartsMonday = prefs.weekStartsMonday,
+            financialMonthStartDay = prefs.financialMonthStartDay,
+            splitsByTxId = splitsByTxId
+        )
     }
+    val budgetStatus = BalanceAndBudgetEngine.selectPrimaryBudget(
+        statuses = budgetStatuses,
+        primaryBudgetId = prefs.primaryBudgetId,
+        accountId = prefs.defaultAccountId,
+        currencyCode = cur
+    )
 
     val goals = app.container.database.savingsGoalDao().getAllSync().filter { !it.isCompleted }
     val topGoal = goals.firstOrNull()?.let { Triple(it.name, it.currentAmountMinor, it.targetAmountMinor) }
@@ -155,7 +182,7 @@ class SmallWalletWidget : GlanceAppWidget() {
                 Spacer(GlanceModifier.defaultWeight())
                 Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = GlanceModifier.defaultWeight()) {
-                        Text("TODAY", style = TextStyle(color = ColorProvider(fg.copy(alpha = 0.65f)), fontSize = 9.sp))
+                        Text("SPENT TODAY", style = TextStyle(color = ColorProvider(fg.copy(alpha = 0.65f)), fontSize = 9.sp))
                         Text(
                             MoneyMath.format(snap.todayExpenseMinor, snap.currency, snap.moneyConfig),
                             style = TextStyle(color = ColorProvider(fg), fontSize = 12.sp, fontWeight = FontWeight.Medium)

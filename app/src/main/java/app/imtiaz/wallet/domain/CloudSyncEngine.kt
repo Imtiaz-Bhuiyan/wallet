@@ -40,6 +40,13 @@ data class SyncCategoryDto(
 )
 
 @Serializable
+data class SyncSplitDto(
+    val categorySyncUuid: String,
+    val amountMinor: Long,
+    val note: String = ""
+)
+
+@Serializable
 data class SyncTransactionDto(
     val syncUuid: String,
     val updatedAtEpochMs: Long,
@@ -53,6 +60,7 @@ data class SyncTransactionDto(
     val transferFeeMinor: Long = 0L,
     val transferGroupId: String? = null,
     val categorySyncUuid: String? = null,
+    val splits: List<SyncSplitDto> = emptyList(),
     val merchant: String = "",
     val notes: String = "",
     val paymentMethod: PaymentMethod = PaymentMethod.CARD,

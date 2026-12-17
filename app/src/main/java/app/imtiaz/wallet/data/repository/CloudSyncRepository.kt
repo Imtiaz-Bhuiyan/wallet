@@ -200,9 +200,14 @@ class CloudSyncRepository(
         val categories = db.categoryDao().getAllSync()
         val accUuidById = accounts.associate { it.id to it.syncUuid }
         val catUuidById = categories.associate { it.id to it.syncUuid }
+        val splitsByTxId = db.transactionSplitDao().getAllSync().groupBy { it.transactionId }
 
         val txs = db.transactionDao().getAllSync().mapNotNull { tx ->
             val accUuid = accUuidById[tx.accountId] ?: return@mapNotNull null
+            val syncSplits = splitsByTxId[tx.id].orEmpty().mapNotNull { sp ->
+                val spCatUuid = catUuidById[sp.categoryId] ?: return@mapNotNull null
+                SyncSplitDto(categorySyncUuid = spCatUuid, amountMinor = sp.amountMinor, note = sp.note)
+            }
             SyncTransactionDto(
                 syncUuid = tx.syncUuid,
                 updatedAtEpochMs = tx.updatedAtEpochMs,
@@ -216,6 +221,7 @@ class CloudSyncRepository(
                 transferFeeMinor = tx.transferFeeMinor,
                 transferGroupId = tx.transferGroupId,
                 categorySyncUuid = tx.categoryId?.let { catUuidById[it] },
+                splits = syncSplits,
                 merchant = tx.merchant,
                 notes = tx.notes,
                 paymentMethod = tx.paymentMethod,
@@ -443,11 +449,11 @@ class CloudSyncRepository(
 
             val fallbackAccId = accIdByUuid.values.firstOrNull() ?: 1L
 
-            // Upsert transactions
+            // Upsert transactions AND their split allocations atomically
             merged.transactions.forEach { dto ->
                 val localId = existingTxByUuid[dto.syncUuid]?.id ?: 0L
                 val accId = accIdByUuid[dto.accountSyncUuid] ?: fallbackAccId
-                db.transactionDao().insert(
+                val txId = db.transactionDao().insert(
                     TransactionEntity(
                         id = localId,
                         type = dto.type,
@@ -476,8 +482,19 @@ class CloudSyncRepository(
                         syncUuid = dto.syncUuid
                     )
                 )
+                db.transactionSplitDao().deleteForTransaction(txId)
+                val restoredSplits = dto.splits.mapNotNull { sp ->
+                    val cid = catIdByUuid[sp.categorySyncUuid] ?: return@mapNotNull null
+                    TransactionSplitEntity(transactionId = txId, categoryId = cid, amountMinor = sp.amountMinor, note = sp.note)
+                }
+                if (restoredSplits.isNotEmpty()) {
+                    db.transactionSplitDao().insertAll(restoredSplits)
+                }
             }
-            existingTxByUuid.values.filter { it.syncUuid !in mergedTxUuids }.forEach { db.transactionDao().delete(it) }
+            existingTxByUuid.values.filter { it.syncUuid !in mergedTxUuids }.forEach {
+                db.transactionSplitDao().deleteForTransaction(it.id)
+                db.transactionDao().delete(it)
+            }
 
             // Budgets
             merged.budgets.forEach { dto ->

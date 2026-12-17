@@ -42,8 +42,10 @@ data class UserPreferences(
     val pinHash: String = "",
     val pinSalt: String = "",
     val autoLockMinutes: Int = 1,
-    val dashboardSectionOrder: List<DashboardSection> = DashboardSection.entries,
-    val hiddenDashboardSections: Set<DashboardSection> = emptySet(),
+    val dashboardSectionOrder: List<DashboardSection> = DEFAULT_DASHBOARD_ORDER,
+    val hiddenDashboardSections: Set<DashboardSection> = setOf(DashboardSection.UPCOMING_BILLS),
+    val primaryBudgetId: Long? = null,
+    val pixelMascotEnabled: Boolean = false,
     val dailySpendingLimitMinor: Long = 0L,
     val enableOptionalExtras: Boolean = true,
     // Backup preferences
@@ -78,6 +80,18 @@ data class UserPreferences(
         decimalSeparator = decimalSeparator,
         hideAmounts = respectPrivacy && privacyHideBalances
     )
+
+    companion object {
+        val DEFAULT_DASHBOARD_ORDER: List<DashboardSection> = listOf(
+            DashboardSection.BALANCE_CARD,
+            DashboardSection.QUICK_ACTIONS,
+            DashboardSection.BENTO_SUMMARY,
+            DashboardSection.RECENT_ACTIVITY,
+            DashboardSection.INSIGHTS,
+            DashboardSection.UPCOMING_BILLS
+        )
+        val DEFAULT_HIDDEN_SECTIONS: Set<DashboardSection> = setOf(DashboardSection.UPCOMING_BILLS)
+    }
 }
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
@@ -113,6 +127,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val AUTO_LOCK_MIN = intPreferencesKey("auto_lock_min")
         val DASHBOARD_ORDER = stringPreferencesKey("dashboard_order")
         val DASHBOARD_HIDDEN = stringSetPreferencesKey("dashboard_hidden")
+        val PRIMARY_BUDGET_ID = longPreferencesKey("primary_budget_id")
+        val PIXEL_MASCOT = booleanPreferencesKey("pixel_mascot")
         val DAILY_LIMIT_MINOR = longPreferencesKey("daily_limit_minor")
         val ENABLE_EXTRAS = booleanPreferencesKey("enable_extras")
         val BACKUP_SCHEDULE = stringPreferencesKey("backup_schedule")
@@ -144,14 +160,18 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         .map { p ->
             val orderRaw = p[Keys.DASHBOARD_ORDER].orEmpty()
             val parsedOrder = if (orderRaw.isBlank()) {
-                DashboardSection.entries
+                UserPreferences.DEFAULT_DASHBOARD_ORDER
             } else {
                 val list = orderRaw.split(",").mapNotNull { runCatching { DashboardSection.valueOf(it) }.getOrNull() }
                 (list + DashboardSection.entries).distinct()
             }
-            val hidden = p[Keys.DASHBOARD_HIDDEN].orEmpty()
-                .mapNotNull { runCatching { DashboardSection.valueOf(it) }.getOrNull() }
-                .toSet()
+            val hidden = if (p.contains(Keys.DASHBOARD_HIDDEN)) {
+                p[Keys.DASHBOARD_HIDDEN].orEmpty()
+                    .mapNotNull { runCatching { DashboardSection.valueOf(it) }.getOrNull() }
+                    .toSet()
+            } else {
+                UserPreferences.DEFAULT_HIDDEN_SECTIONS
+            }
 
             UserPreferences(
                 userName = p[Keys.USER_NAME] ?: "Friend",
@@ -184,6 +204,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
                 autoLockMinutes = p[Keys.AUTO_LOCK_MIN] ?: 1,
                 dashboardSectionOrder = parsedOrder,
                 hiddenDashboardSections = hidden,
+                primaryBudgetId = p[Keys.PRIMARY_BUDGET_ID]?.takeIf { it > 0L },
+                pixelMascotEnabled = p[Keys.PIXEL_MASCOT] ?: false,
                 dailySpendingLimitMinor = p[Keys.DAILY_LIMIT_MINOR] ?: 0L,
                 enableOptionalExtras = p[Keys.ENABLE_EXTRAS] ?: true,
                 backupSchedule = p[Keys.BACKUP_SCHEDULE]?.let { runCatching { BackupSchedule.valueOf(it) }.getOrNull() } ?: BackupSchedule.OFF,
@@ -262,6 +284,12 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun setHiddenDashboardSections(hidden: Set<DashboardSection>) = update {
         it[Keys.DASHBOARD_HIDDEN] = hidden.map { s -> s.name }.toSet()
     }
+    suspend fun resetDashboardLayout() = update {
+        it.remove(Keys.DASHBOARD_ORDER)
+        it.remove(Keys.DASHBOARD_HIDDEN)
+    }
+    suspend fun setPrimaryBudgetId(id: Long?) = update { it[Keys.PRIMARY_BUDGET_ID] = id ?: 0L }
+    suspend fun setPixelMascotEnabled(enabled: Boolean) = update { it[Keys.PIXEL_MASCOT] = enabled }
     suspend fun setDailySpendingLimit(minor: Long) = update { it[Keys.DAILY_LIMIT_MINOR] = minor.coerceAtLeast(0L) }
     suspend fun setEnableExtras(enabled: Boolean) = update { it[Keys.ENABLE_EXTRAS] = enabled }
     suspend fun setBackupSchedule(schedule: BackupSchedule) = update { it[Keys.BACKUP_SCHEDULE] = schedule.name }

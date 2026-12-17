@@ -106,22 +106,13 @@ fun ImportExportScreen(
     }
 
     val createCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        if (uri != null) {
-            onExportCsv(uri)
-            statusMessage = "CSV exported successfully."
-        }
+        if (uri != null) onExportCsv(uri)
     }
     val createJsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            onExportJson(uri)
-            statusMessage = "JSON backup exported successfully."
-        }
+        if (uri != null) onExportJson(uri)
     }
     val createPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        if (uri != null) {
-            onExportPdf(uri)
-            statusMessage = "PDF financial report exported successfully."
-        }
+        if (uri != null) onExportPdf(uri)
     }
 
     LazyColumn(
@@ -207,9 +198,10 @@ fun ImportExportScreen(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        val validCount = preview.rows.count { it.isValid }
+                        val acceptedCount = preview.rows.count { it.isValid && (!skipDuplicates || !it.isDuplicate) }
+                        val skippedDupCount = if (skipDuplicates) preview.duplicateCount else 0
                         Text(
-                            "Rows: ${preview.rows.size} • Valid: $validCount • Duplicates: ${preview.duplicateCount} • Errors: ${preview.errorCount}",
+                            "Accepted: $acceptedCount • Skipped duplicates: $skippedDupCount • Invalid: ${preview.errorCount} (of ${preview.rows.size})",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
@@ -254,17 +246,27 @@ fun ImportExportScreen(
                             )
                         }
 
-                        // Exact row & field error list
+                        // Exact row, column, value, and correction diagnostics
                         val errorRows = preview.rows.filter { !it.isValid }
                         if (errorRows.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
-                            Text("ROW ERRORS", style = WalletTextStyles.dotBadge, color = colors.expenseText)
-                            errorRows.take(8).forEach { r ->
-                                Text(
-                                    "Row ${r.rowNumber}: ${r.fieldErrors.entries.joinToString { "${it.key} — ${it.value}" }}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.expenseText
-                                )
+                            Text("ROW DIAGNOSTICS (${errorRows.size})", style = WalletTextStyles.dotBadge, color = colors.expenseText)
+                            errorRows.take(10).forEach { r ->
+                                if (r.diagnostics.isNotEmpty()) {
+                                    r.diagnostics.forEach { d ->
+                                        Text(
+                                            "Row ${r.rowNumber} • ${d.column} ('${d.rawValue}'): ${d.message} — ${d.suggestion}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.expenseText
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        "Row ${r.rowNumber}: ${r.fieldErrors.entries.joinToString { "${it.key} — ${it.value}" }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.expenseText
+                                    )
+                                }
                             }
                         }
 
@@ -324,7 +326,7 @@ fun ImportExportScreen(
                     Text("EXPORT YOUR FINANCIAL DATA", style = WalletTextStyles.dotBadge, color = colors.textSecondary)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Your data belongs to you. Export anytime in standard open formats — completely free, zero limits.",
+                        "CSV is for transaction interchange (Saldori & Wallet CSV v3 with transfers, fees, and splits). Full JSON Backup preserves accounts, budgets, goals, rules, and preferences. Receipt photos remain locally on your device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )

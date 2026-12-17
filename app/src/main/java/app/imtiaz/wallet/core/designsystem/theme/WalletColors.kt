@@ -55,7 +55,12 @@ object WalletPalette {
     val LightBlueBg = Color(0xFFDFEFFF)
     val LightBlueText = Color(0xFF1A5296)
 
-    // Nothing Bento Kinetic pastel tile fills (independently tuned for Light Mode)
+    // Nothing Bento Kinetic pastel tile fills (independently tuned for Dark & Light Mode)
+    val DarkBentoMint = Color(0xFF8BD4AC)
+    val DarkBentoCoral = Color(0xFFE59789)
+    val DarkBentoLavender = Color(0xFFC3B5EC)
+    val DarkBentoYellow = Color(0xFFE7CC80)
+
     val LightBentoMint = Color(0xFFC6F3D7)
     val LightBentoCoral = Color(0xFFFFD6CF)
     val LightBentoLavender = Color(0xFFDCD1FF)
@@ -109,7 +114,11 @@ data class WalletExtendedColors(
     val bentoYellow: Color,
     val bentoInk: Color,
     val navBarBg: Color,
-    val navBarBorder: Color
+    val navBarBorder: Color,
+    val chartGrid: Color,
+    val chartDotFill: Color,
+    val pressedOverlay: Color,
+    val scrim: Color
 )
 
 fun darkExtendedColors(accentPreset: AccentPreset, customAccentHex: Long? = null): WalletExtendedColors {
@@ -135,13 +144,17 @@ fun darkExtendedColors(accentPreset: AccentPreset, customAccentHex: Long? = null
         highlightText = WalletPalette.DarkYellow,
         infoSurface = Color(0xFF1A283A),
         infoText = WalletPalette.DarkBlue,
-        bentoMint = WalletPalette.DarkMint,
-        bentoCoral = WalletPalette.DarkCoral,
-        bentoLavender = WalletPalette.DarkLavender,
-        bentoYellow = WalletPalette.DarkYellow,
+        bentoMint = WalletPalette.DarkBentoMint,
+        bentoCoral = WalletPalette.DarkBentoCoral,
+        bentoLavender = WalletPalette.DarkBentoLavender,
+        bentoYellow = WalletPalette.DarkBentoYellow,
         bentoInk = WalletPalette.DarkOnBright,
         navBarBg = Color(0xFF1B1B1B),
-        navBarBorder = Color(0xFF303030)
+        navBarBorder = Color(0xFF303030),
+        chartGrid = Color(0xFF333333),
+        chartDotFill = Color(0xFF121212).copy(alpha = 0.22f),
+        pressedOverlay = Color.White.copy(alpha = 0.08f),
+        scrim = Color.Black.copy(alpha = 0.62f)
     )
 }
 
@@ -154,7 +167,8 @@ fun amoledExtendedColors(accentPreset: AccentPreset, customAccentHex: Long? = nu
         elevated = WalletPalette.AmoledElevated,
         border = WalletPalette.AmoledBorder,
         navBarBg = Color(0xFF101010),
-        navBarBorder = Color(0xFF252525)
+        navBarBorder = Color(0xFF252525),
+        chartGrid = Color(0xFF262626)
     )
 }
 
@@ -187,6 +201,10 @@ fun lightExtendedColors(accentPreset: AccentPreset, customAccentHex: Long? = nul
         bentoYellow = WalletPalette.LightBentoYellow,
         bentoInk = WalletPalette.LightTextPrimary,
         navBarBg = Color(0xFFFFFFFF),
-        navBarBorder = Color(0xFFE2E1D9)
+        navBarBorder = Color(0xFFE2E1D9),
+        chartGrid = Color(0xFFE6E5DD),
+        chartDotFill = Color(0xFF171717).copy(alpha = 0.16f),
+        pressedOverlay = Color.Black.copy(alpha = 0.06f),
+        scrim = Color.Black.copy(alpha = 0.42f)
     )
 }

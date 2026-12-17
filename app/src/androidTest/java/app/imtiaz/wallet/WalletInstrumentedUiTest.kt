@@ -5,11 +5,18 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.imtiaz.wallet.core.database.WalletDatabase
+import app.imtiaz.wallet.core.database.entity.AccountEntity
+import app.imtiaz.wallet.core.database.entity.BankAppConfigEntity
 import app.imtiaz.wallet.core.database.entity.BudgetEntity
 import app.imtiaz.wallet.core.database.entity.TransactionEntity
 import app.imtiaz.wallet.core.model.BudgetPeriod
+import app.imtiaz.wallet.core.model.CaptureMode
+import app.imtiaz.wallet.core.model.MoneyFormatConfig
 import app.imtiaz.wallet.core.model.PaymentMethod
 import app.imtiaz.wallet.core.model.TransactionType
+import app.imtiaz.wallet.domain.AccountWithBalance
+import app.imtiaz.wallet.domain.BackupEngine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -50,12 +57,15 @@ class WalletInstrumentedUiTest {
         waitForText("Analytics")
         captureDeviceScreenshot("04_analytics_dark")
 
-        // More hub
+        // More hub (grouped by Daily Tools, Planning & Reports, Automation, Data & Sync, Settings)
         composeRule.onNodeWithContentDescription("More").performClick()
-        waitForText("Auto Capture")
+        waitForText("DAILY TOOLS")
         captureDeviceScreenshot("05_more_dark")
 
-        // Open Auto Capture & switch to Parser Lab
+        // Scroll past Auto Capture to Local Backups so Auto Capture sits well above the floating bottom nav bar
+        composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
+            .performScrollToNode(hasText("Local Backups"))
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Auto Capture").performClick()
         waitForText("Auto Capture")
         composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
@@ -66,11 +76,11 @@ class WalletInstrumentedUiTest {
 
         // Navigate back to More using top-bar Back button
         composeRule.onNodeWithContentDescription("Back").performClick()
-        waitForText("Auto Capture")
+        waitForText("More")
 
-        // Scroll MoreHub LazyVerticalGrid to the bottom ("Settings") so "Appearance" sits well above the floating nav bar
+        // Scroll MoreHub LazyVerticalGrid to the bottom ("Preferences") so "Appearance" sits well above the floating nav bar
         composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
-            .performScrollToNode(hasText("Settings"))
+            .performScrollToNode(hasText("Preferences"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Appearance").performClick()
         waitForText("THEME MODE")
@@ -89,6 +99,137 @@ class WalletInstrumentedUiTest {
         composeRule.onNodeWithContentDescription("Activity").performClick()
         composeRule.waitForIdle()
         captureDeviceScreenshot("09_activity_light")
+    }
+
+    @Test
+    fun pdfExport_501Transactions_writesValidMultiPagePdfBytes() {
+        val baseMs = 1_760_000_000_000L
+        val txs = List(501) { i ->
+            TransactionEntity(
+                id = (i + 1).toLong(),
+                type = if (i % 10 == 0) TransactionType.INCOME else TransactionType.EXPENSE,
+                amountMinor = 10_00L,
+                currencyCode = "EUR",
+                accountId = 1L,
+                merchant = "Synthetic Merchant #$i",
+                timestampEpochMs = baseMs + i * 3_600_000L
+            )
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val result = BackupEngine.writePdfReport(
+            outputStream = out,
+            title = "All Recorded Activity",
+            periodLabel = "All Recorded Activity (501 entries)",
+            currencyCode = "EUR",
+            totalIncomeMinor = 510_00L,
+            totalExpenseMinor = 4_500_00L,
+            netSavingsMinor = -3_990_00L,
+            accounts = listOf(AccountWithBalance(AccountEntity(id = 1L, name = "Main Bank"), 0L)),
+            transactions = txs,
+            categoryMap = emptyMap(),
+            moneyConfig = MoneyFormatConfig()
+        )
+        val bytes = out.toByteArray()
+        org.junit.Assert.assertEquals(501, result.transactionCount)
+        org.junit.Assert.assertTrue("Expected >= 9 pages for 501 rows", result.pageCount >= 9)
+        org.junit.Assert.assertTrue("PDF must start with %PDF-", String(bytes.take(5).toByteArray()).startsWith("%PDF-"))
+    }
+
+    @Test
+    fun syntheticNotificationListener_capturesApprovedPaymentAndDropsSensitiveMessages() {
+        if (!BuildConfig.AUTO_CAPTURE_ENABLED) return
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val walletApp = instrumentation.targetContext.applicationContext as WalletApplication
+        val db = walletApp.container.database
+        val captureRepo = walletApp.container.captureRepository
+
+        runBlocking {
+            WalletDatabase.seedDefaultsIfNeeded(db)
+            val mainAcc = db.accountDao().getAllAccountsSync().first()
+            captureRepo.upsertBankApp(
+                BankAppConfigEntity(
+                    packageName = "app.imtiaz.testbanknotifier",
+                    displayName = "Synthetic Bank Notifier",
+                    isEnabled = true,
+                    linkedAccountId = mainAcc.id,
+                    expenseCaptureMode = CaptureMode.AUTO_HIGH_CONFIDENCE,
+                    incomeCaptureMode = CaptureMode.REVIEW
+                )
+            )
+        }
+
+        fun runShellSync(cmd: String): String {
+            val pfd = instrumentation.uiAutomation.executeShellCommand(cmd)
+            return pfd.fileDescriptor.let { fd ->
+                java.io.FileInputStream(fd).bufferedReader().use { it.readText() }
+            }.also { pfd.close() }
+        }
+
+        // Grant POST_NOTIFICATIONS to the synthetic bank notifier on Android 13/14+ and enable Wallet's NotificationListenerService
+        runShellSync("pm grant app.imtiaz.testbanknotifier android.permission.POST_NOTIFICATIONS")
+        runShellSync("appops set app.imtiaz.testbanknotifier POST_NOTIFICATION allow")
+        val comp = "${instrumentation.targetContext.packageName}/app.imtiaz.wallet.service.WalletNotificationListenerService"
+        runShellSync("cmd notification allow_listener $comp")
+
+        // Wait up to 8 seconds for Android to bind WalletNotificationListenerService
+        val bindDeadline = System.currentTimeMillis() + 8_000L
+        while (!app.imtiaz.wallet.service.WalletNotificationListenerService.isConnected.value &&
+            System.currentTimeMillis() < bindDeadline
+        ) {
+            Thread.sleep(250)
+        }
+        org.junit.Assert.assertTrue(
+            "WalletNotificationListenerService failed to bind after cmd notification allow_listener",
+            app.imtiaz.wallet.service.WalletNotificationListenerService.isConnected.value
+        )
+
+        fun sendSyntheticAlert(id: Int, title: String, text: String) {
+            val intent = android.content.Intent("app.imtiaz.testbanknotifier.POST_NOTIFICATION").apply {
+                setClassName("app.imtiaz.testbanknotifier", "app.imtiaz.testbanknotifier.PostBankNotificationReceiver")
+                addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                putExtra("id", id)
+                putExtra("title", title)
+                putExtra("text", text)
+            }
+            instrumentation.targetContext.sendBroadcast(intent)
+        }
+
+        // 1. Send OTP (must be dropped without saving)
+        sendSyntheticAlert(9001, "LHV", "Your verification code is 918273. Do not share.")
+        Thread.sleep(350)
+        // 2. Send Declined card alert (must NOT create a ledger transaction)
+        sendSyntheticAlert(9002, "LHV", "Payment of EUR 19.99 at Wolt declined")
+        Thread.sleep(350)
+        // 3. Send valid approved bank payment (must be captured into Room DB)
+        sendSyntheticAlert(9003, "LHV", "Card payment of EUR 12.50 at Rimi Ref:CI-TEST-300")
+
+        // Wait up to 12 seconds for real NotificationListenerService to persist the Rimi capture
+        val deadline = System.currentTimeMillis() + 12_000L
+        var matchedCapture = false
+        while (System.currentTimeMillis() < deadline) {
+            val found = runBlocking {
+                db.autoCaptureDao().observeCaptured().first().any {
+                    it.merchant.contains("Rimi", ignoreCase = true) && it.amountMinor == 12_50L
+                }
+            }
+            if (found) {
+                matchedCapture = true
+                break
+            }
+            Thread.sleep(400)
+        }
+        org.junit.Assert.assertTrue("Real NotificationListenerService must capture synthetic €12.50 Rimi payment into Room", matchedCapture)
+
+        val allCaptures = runBlocking { db.autoCaptureDao().observeCaptured().first() }
+        org.junit.Assert.assertFalse(
+            "OTP notification must NEVER be stored",
+            allCaptures.any { it.merchant.contains("918273") || it.reason.contains("918273") }
+        )
+        val allTxs = runBlocking { db.transactionDao().getAllSync() }
+        org.junit.Assert.assertFalse(
+            "Declined payment must NEVER post to ledger",
+            allTxs.any { it.merchant.contains("Wolt", ignoreCase = true) && it.amountMinor == 19_99L }
+        )
     }
 
     /**
@@ -139,7 +280,7 @@ class WalletInstrumentedUiTest {
                     amountMinor = 580_00L,
                     currencyCode = "EUR",
                     accountId = mainAcc.id,
-                    categoryId = catId("Rent & Housing", TransactionType.EXPENSE),
+                    categoryId = catId("Rent", TransactionType.EXPENSE),
                     merchant = "Tallinn Apartments",
                     paymentMethod = PaymentMethod.BANK_TRANSFER,
                     timestampEpochMs = epochAt(7, 10, 0)
@@ -170,7 +311,7 @@ class WalletInstrumentedUiTest {
                     amountMinor = 19_50L,
                     currencyCode = "EUR",
                     accountId = mainAcc.id,
-                    categoryId = catId("Dining & Cafes", TransactionType.EXPENSE),
+                    categoryId = catId("Dining", TransactionType.EXPENSE),
                     merchant = "Wolt",
                     paymentMethod = PaymentMethod.CARD,
                     isAutoCaptured = true,

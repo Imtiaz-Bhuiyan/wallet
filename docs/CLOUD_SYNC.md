@@ -16,10 +16,11 @@ If you want to keep your financial data synced across multiple Android devices (
    Wallet only requests `https://www.googleapis.com/auth/drive.appdata`. It **cannot** view, list, read, or modify any of your normal Google Drive files, documents, or photos.
 
 3. **Conflict-Safe Two-Way Merge**  
-   Every account, category, transaction, budget, goal, recurring rule, categorisation rule, and debt entry carries a stable `syncUuid` and `updatedAtEpochMs` timestamp, plus a `sync_tombstones` table for deletions.
+   Every account, category, transaction (including its split allocations), budget, goal, recurring rule, categorisation rule, and debt entry carries a stable `syncUuid` and `updatedAtEpochMs` timestamp, plus a `sync_tombstones` table for deletions.
    - Concurrent edits on two devices resolve cleanly via Last-Write-Wins (`updatedAtEpochMs`).
    - Deletions propagate reliably across devices without resurrecting deleted rows.
    - Built-in default accounts (`Main Bank`, `Cash Wallet`) and categories share canonical system UUIDs so syncing a phone and tablet never creates duplicate categories.
+   - **Attachment coverage:** Receipt photos stay privately on the device where they were scanned/attached; sync preserves the transaction's attachment path metadata, not raw image files.
 
 4. **100% Free Forever ($0 Infrastructure)**  
    Because the encrypted file (< 1 MB) lives inside your own Google Drive app storage quota, Wallet needs zero backend servers, zero paid APIs, and zero subscriptions.

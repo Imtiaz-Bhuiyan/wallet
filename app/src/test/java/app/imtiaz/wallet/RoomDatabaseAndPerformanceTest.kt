@@ -389,6 +389,12 @@ class RoomDatabaseAndPerformanceTest {
         val scales = listOf(100, 1_000, 10_000, 50_000)
         var currentCount = 0
 
+        fun percentile(sorted: List<Long>, p: Double): Long {
+            if (sorted.isEmpty()) return 0L
+            val idx = ((sorted.size - 1) * p).toInt().coerceIn(0, sorted.lastIndex)
+            return sorted[idx]
+        }
+
         for (target in scales) {
             val toInsert = target - currentCount
             val batch = List(toInsert) { idx ->
@@ -408,14 +414,28 @@ class RoomDatabaseAndPerformanceTest {
             }
             currentCount = target
 
-            val balanceQueryMs = measureTimeMillis {
-                walletRepo.getAllAccountsWithBalancesSync()
+            val balanceSamples = (1..5).map { measureTimeMillis { walletRepo.getAllAccountsWithBalancesSync() } }.sorted()
+            val recentWindowStart = baseMs + (target - 500).coerceAtLeast(0) * 60_000L
+            val recentWindowEnd = baseMs + target * 60_000L
+            val rangeSamples = (1..5).map { measureTimeMillis { db.transactionDao().getInRangeSync(recentWindowStart, recentWindowEnd) } }.sorted()
+            val searchMs = measureTimeMillis {
+                val q = androidx.sqlite.db.SimpleSQLiteQuery(
+                    "SELECT * FROM transactions WHERE merchant LIKE ? ORDER BY timestampEpochMs DESC LIMIT 40",
+                    arrayOf("%Merchant 7%")
+                )
+                db.query(q).use { cursor -> assertThat(cursor.count).isAtLeast(1) }
             }
-            val recentQueryMs = measureTimeMillis {
-                db.transactionDao().getInRangeSync(baseMs + (target - 500).coerceAtLeast(0) * 60_000L, baseMs + target * 60_000L)
+            val analyticsMs = measureTimeMillis {
+                val slice = db.transactionDao().getInRangeSync(recentWindowStart, recentWindowEnd)
+                app.imtiaz.wallet.domain.AccountingEngine.expandCategoryAllocations(slice, emptyMap(), TransactionType.EXPENSE)
             }
             val usedMemMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024 * 1024)
-            println("BENCHMARK_SCALE=$target insertMs=$insertMs balanceAggMs=$balanceQueryMs rangeQueryMs=$recentQueryMs heapMb=$usedMemMb")
+            println(
+                "BENCHMARK_SCALE=$target insertMs=$insertMs " +
+                    "balanceMedMs=${percentile(balanceSamples, 0.5)} balanceP95Ms=${percentile(balanceSamples, 0.95)} " +
+                    "rangeMedMs=${percentile(rangeSamples, 0.5)} rangeP95Ms=${percentile(rangeSamples, 0.95)} " +
+                    "searchMs=$searchMs analyticsMs=$analyticsMs heapMb=$usedMemMb"
+            )
 
             assertThat(db.transactionDao().countAll()).isEqualTo(target)
         }

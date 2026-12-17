@@ -9,7 +9,7 @@ on:
 
 jobs:
   unit-lint-and-build:
-    name: Unit Tests, Lint & APK Build
+    name: Unit Tests, Lint, Manifests & All Variant Builds
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,14 +24,43 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Run Unit, Parser, CSV, Backup & 50k Performance Tests
+      - name: Run Unit, Accounting, Parser, CSV, Backup & 50k Performance Tests
         run: ./gradlew :app:testGithubStandardDebugUnitTest :app:testGithubAutocaptureDebugUnitTest --info
 
       - name: Run Android Lint
         run: ./gradlew :app:lintGithubStandardDebug :app:lintGithubAutocaptureDebug
 
-      - name: Build Debug APKs (Standard + AutoCapture + Synthetic Bank Notifier)
-        run: ./gradlew :app:assembleGithubStandardDebug :app:assembleGithubAutocaptureDebug :test-bank-notifier:assembleDebug
+      - name: Build Debug APKs (GitHub Standard, GitHub AutoCapture, Play Standard, Synthetic Bank Notifier)
+        run: ./gradlew :app:assembleGithubStandardDebug :app:assembleGithubAutocaptureDebug :app:assemblePlayStandardDebug :test-bank-notifier:assembleDebug
+
+      - name: Verify Merged Manifests (Edition & Distribution Safety)
+        run: |
+          STD_MANIFEST="app/build/intermediates/merged_manifests/githubStandardDebug/processGithubStandardDebugManifest/AndroidManifest.xml"
+          AUTO_MANIFEST="app/build/intermediates/merged_manifests/githubAutocaptureDebug/processGithubAutocaptureDebugManifest/AndroidManifest.xml"
+          PLAY_MANIFEST="app/build/intermediates/merged_manifests/playStandardDebug/processPlayStandardDebugManifest/AndroidManifest.xml"
+
+          echo "Checking Standard manifest omits NotificationListenerService..."
+          if grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" "$STD_MANIFEST"; then
+            echo "ERROR: Standard manifest must NOT declare BIND_NOTIFICATION_LISTENER_SERVICE!"
+            exit 1
+          fi
+
+          echo "Checking AutoCapture manifest includes NotificationListenerService..."
+          if ! grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" "$AUTO_MANIFEST"; then
+            echo "ERROR: AutoCapture manifest MUST declare BIND_NOTIFICATION_LISTENER_SERVICE!"
+            exit 1
+          fi
+
+          echo "Checking Play Standard manifest omits REQUEST_INSTALL_PACKAGES and BIND_NOTIFICATION_LISTENER_SERVICE..."
+          if grep -q "REQUEST_INSTALL_PACKAGES" "$PLAY_MANIFEST"; then
+            echo "ERROR: Play manifest must NOT declare REQUEST_INSTALL_PACKAGES!"
+            exit 1
+          fi
+          if grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" "$PLAY_MANIFEST"; then
+            echo "ERROR: Play Standard manifest must NOT declare BIND_NOTIFICATION_LISTENER_SERVICE!"
+            exit 1
+          fi
+          echo "All merged manifest assertions passed!"
 
       - name: Upload Debug APKs & Reports
         uses: actions/upload-artifact@v4
@@ -40,12 +69,13 @@ jobs:
           path: |
             app/build/outputs/apk/githubStandard/debug/*.apk
             app/build/outputs/apk/githubAutocapture/debug/*.apk
+            app/build/outputs/apk/playStandard/debug/*.apk
             test-bank-notifier/build/outputs/apk/debug/*.apk
             app/build/reports/lint-results-*.html
             app/build/reports/tests/
 
   emulator-instrumentation:
-    name: Emulator UI, Screenshots & Synthetic Notification Capture
+    name: Emulator UI, PDF, Screenshots & End-to-End Synthetic Notification Capture
     runs-on: ubuntu-latest
     needs: unit-lint-and-build
     steps:
@@ -64,7 +94,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run Instrumentation Tests & Synthetic Bank Notification Verification
+      - name: Run Instrumentation Tests & Real NotificationListener Verification
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34

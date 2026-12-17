@@ -67,6 +67,7 @@ fun WalletPickerField(
     value: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    maxValueLines: Int = 2,
     leading: (@Composable () -> Unit)? = null
 ) {
     val colors = WalletTheme.colors
@@ -80,12 +81,12 @@ fun WalletPickerField(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.bgSecondary)
                 .border(1.dp, colors.border, RoundedCornerShape(14.dp))
                 .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (leading != null) {
@@ -96,7 +97,7 @@ fun WalletPickerField(
                 text = value,
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.textPrimary,
-                maxLines = 1,
+                maxLines = maxValueLines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )

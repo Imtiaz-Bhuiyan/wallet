@@ -246,6 +246,9 @@ interface TransactionDao {
 
 @Dao
 interface TransactionSplitDao {
+    @Query("SELECT * FROM transaction_splits")
+    fun observeAll(): Flow<List<TransactionSplitEntity>>
+
     @Query("SELECT * FROM transaction_splits WHERE transactionId = :txId")
     suspend fun getForTransaction(txId: Long): List<TransactionSplitEntity>
 
@@ -357,6 +360,12 @@ interface RecurringDao {
     @Delete
     suspend fun delete(rule: RecurringRuleEntity)
 
+    @Query("DELETE FROM recurring_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("SELECT * FROM recurring_rules WHERE id = :id")
+    suspend fun getById(id: Long): RecurringRuleEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPriceHistory(entry: RecurringPriceHistoryEntity): Long
 
@@ -432,6 +441,12 @@ interface AutoCaptureDao {
     @Query("SELECT * FROM captured_notifications WHERE id = :id")
     suspend fun getCapturedById(id: Long): CapturedNotificationEntity?
 
+    @Query("SELECT * FROM captured_notifications WHERE linkedTransactionId = :txId")
+    suspend fun findByLinkedTransactionId(txId: Long): List<CapturedNotificationEntity>
+
+    @Query("SELECT * FROM captured_notifications WHERE LOWER(reference) = LOWER(:ref) LIMIT 1")
+    suspend fun findByReference(ref: String): CapturedNotificationEntity?
+
     @Query("SELECT * FROM captured_notifications WHERE notificationKey = :key AND createdAtEpochMs >= :sinceMs LIMIT 1")
     suspend fun findRecentByNotificationKey(key: String, sinceMs: Long): CapturedNotificationEntity?
 
@@ -474,6 +489,12 @@ interface ExtrasDao {
 
     @Delete
     suspend fun deleteTemplate(template: TransactionTemplateEntity)
+
+    @Query("DELETE FROM transaction_templates WHERE id = :id")
+    suspend fun deleteTemplateById(id: Long)
+
+    @Query("SELECT * FROM transaction_templates WHERE id = :id")
+    suspend fun getTemplateById(id: Long): TransactionTemplateEntity?
 
     @Query("DELETE FROM transaction_templates")
     suspend fun deleteAllTemplates()
@@ -545,4 +566,7 @@ interface ExtrasDao {
 
     @Query("DELETE FROM sync_tombstones")
     suspend fun deleteAllTombstones()
+
+    @Query("DELETE FROM sync_tombstones WHERE entityType = :entityType AND syncUuid = :syncUuid")
+    suspend fun deleteTombstone(entityType: String, syncUuid: String)
 }

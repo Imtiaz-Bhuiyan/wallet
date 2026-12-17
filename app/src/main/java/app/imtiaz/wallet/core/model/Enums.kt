@@ -129,8 +129,9 @@ enum class DashboardSection(val label: String) {
     BALANCE_CARD("Balance & Accounts"),
     QUICK_ACTIONS("Quick Actions"),
     BENTO_SUMMARY("Financial Summary"),
+    RECENT_ACTIVITY("Recent Activity"),
     INSIGHTS("Spending Insights"),
-    RECENT_ACTIVITY("Recent Activity")
+    UPCOMING_BILLS("Upcoming Bills")
 }
 
 @Serializable

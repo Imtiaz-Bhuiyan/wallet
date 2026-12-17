@@ -70,7 +70,11 @@ fun AppUpdatesScreen(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "Back", tint = colors.textPrimary) }
                 Column {
-                    Text("GITHUB RELEASES // SHA-256 VERIFIED", style = WalletTextStyles.dotLabel, color = colors.textSecondary)
+                    Text(
+                        if (BuildConfig.USE_GITHUB_UPDATER) "GITHUB RELEASES // SHA-256 VERIFIED" else "GOOGLE PLAY // MANAGED UPDATES",
+                        style = WalletTextStyles.dotLabel,
+                        color = colors.textSecondary
+                    )
                     Text("App Updates", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                 }
             }
@@ -108,13 +112,21 @@ fun AppUpdatesScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                WalletActionButton(
-                    text = if (uiState.checking) "Checking GitHub Releases..." else "Check for Updates",
-                    icon = Icons.Outlined.Refresh,
-                    enabled = !uiState.checking && !uiState.downloading,
-                    onClick = onCheckNow,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (BuildConfig.USE_GITHUB_UPDATER) {
+                    WalletActionButton(
+                        text = if (uiState.checking) "Checking GitHub Releases..." else "Check for Updates",
+                        icon = Icons.Outlined.Refresh,
+                        enabled = !uiState.checking && !uiState.downloading,
+                        onClick = onCheckNow,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Text(
+                        "Updates for the Google Play edition are delivered and verified directly by Google Play. GitHub APK self-updates and installer permissions are omitted from this build.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.infoText
+                    )
+                }
             }
         }
 

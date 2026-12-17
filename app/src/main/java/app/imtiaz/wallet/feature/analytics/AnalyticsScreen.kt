@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,22 +27,29 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.imtiaz.wallet.core.database.entity.*
 import app.imtiaz.wallet.core.designsystem.components.*
 import app.imtiaz.wallet.core.designsystem.theme.WalletTextStyles
 import app.imtiaz.wallet.core.designsystem.theme.WalletTheme
+import app.imtiaz.wallet.core.model.MoneyFormatConfig
 import app.imtiaz.wallet.core.model.MoneyMath
 import app.imtiaz.wallet.core.model.TransactionType
 import app.imtiaz.wallet.core.preferences.UserPreferences
 import app.imtiaz.wallet.domain.AccountWithBalance
+import app.imtiaz.wallet.domain.AccountingEngine
+import app.imtiaz.wallet.domain.BalanceAndBudgetEngine
 import app.imtiaz.wallet.domain.BudgetStatus
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.abs
@@ -56,11 +64,26 @@ enum class AnalyticsRange(val label: String, val days: Long) {
     Y1("1Y", 365L)
 }
 
+private data class FlowBucket(
+    val label: String,
+    val detailLabel: String,
+    val incomeMinor: Long,
+    val expenseMinor: Long
+) {
+    val netMinor: Long get() = incomeMinor - expenseMinor
+}
+
+private sealed interface DonutSelection {
+    data object None : DonutSelection
+    data class Slice(val categoryId: Long?) : DonutSelection
+}
+
 @Composable
 fun AnalyticsScreen(
     transactions: List<TransactionEntity>,
     accounts: List<AccountWithBalance>,
     categories: List<CategoryEntity>,
+    splitsByTxId: Map<Long, List<TransactionSplitEntity>> = emptyMap(),
     budgets: List<BudgetStatus>,
     recurringRules: List<RecurringRuleEntity>,
     prefs: UserPreferences,
@@ -72,17 +95,25 @@ fun AnalyticsScreen(
     val moneyConfig = prefs.moneyFormatConfig()
     val zone = ZoneId.systemDefault()
     val today = remember { LocalDate.now() }
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    var selectedRange by remember { mutableStateOf(AnalyticsRange.D30) }
-    var selectedAccountId by remember { mutableStateOf<Long?>(null) }
+    var selectedRangeName by rememberSaveable { mutableStateOf(AnalyticsRange.D30.name) }
+    val selectedRange = remember(selectedRangeName) {
+        runCatching { AnalyticsRange.valueOf(selectedRangeName) }.getOrDefault(AnalyticsRange.D30)
+    }
+    var selectedAccountId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val availableCurrencies = remember(accounts, transactions, prefs.defaultCurrency) {
         (accounts.map { it.account.currencyCode } + transactions.map { it.currencyCode } + prefs.defaultCurrency)
             .map { it.uppercase() }
             .distinct()
     }
-    var selectedCurrency by remember(prefs.defaultCurrency) { mutableStateOf(prefs.defaultCurrency) }
-    var selectedCategoryTooltip by remember { mutableStateOf<Long?>(null) }
+    var selectedCurrency by rememberSaveable(prefs.defaultCurrency) { mutableStateOf(prefs.defaultCurrency) }
+    var selectedBucketIdx by remember(selectedRange, selectedAccountId, selectedCurrency) { mutableStateOf<Int?>(null) }
+    var selectedTrendIdx by remember(selectedRange, selectedAccountId, selectedCurrency) { mutableStateOf<Int?>(null) }
+    var selectedCategoryTooltip by remember(selectedRange, selectedAccountId, selectedCurrency) {
+        mutableStateOf<DonutSelection>(DonutSelection.None)
+    }
 
     val startDate = remember(selectedRange, today) {
         when (selectedRange) {
@@ -96,104 +127,165 @@ fun AnalyticsScreen(
     val prevStartDate = remember(startDate, rangeSpanDays) { startDate.minusDays(rangeSpanDays) }
     val prevEndDate = remember(startDate) { startDate.minusDays(1L) }
 
-    val scopedCurrent = remember(transactions, selectedCurrency, selectedAccountId, startDate, today) {
+    val shortFmt = remember { DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH) }
+    val currentWindowLabel = remember(startDate, today) { "${startDate.format(shortFmt)} – ${today.format(shortFmt)}" }
+    val prevWindowLabel = remember(prevStartDate, prevEndDate) { "${prevStartDate.format(shortFmt)} – ${prevEndDate.format(shortFmt)}" }
+
+    val (currStartMs, currEndExclMs) = remember(startDate, today, zone) {
+        BalanceAndBudgetEngine.halfOpenRangeEpochMs(startDate, today, zone)
+    }
+    val (prevStartMs, prevEndExclMs) = remember(prevStartDate, prevEndDate, zone) {
+        BalanceAndBudgetEngine.halfOpenRangeEpochMs(prevStartDate, prevEndDate, zone)
+    }
+
+    val scopedCurrent = remember(transactions, selectedCurrency, selectedAccountId, currStartMs, currEndExclMs) {
         transactions.filter { tx ->
-            val d = Instant.ofEpochMilli(tx.timestampEpochMs).atZone(zone).toLocalDate()
             tx.currencyCode.equals(selectedCurrency, ignoreCase = true) &&
                 (selectedAccountId == null || tx.accountId == selectedAccountId) &&
-                !d.isBefore(startDate) && !d.isAfter(today)
+                tx.timestampEpochMs >= currStartMs && tx.timestampEpochMs < currEndExclMs
+        }
+    }
+    val scopedPrevious = remember(transactions, selectedCurrency, selectedAccountId, prevStartMs, prevEndExclMs) {
+        transactions.filter { tx ->
+            tx.currencyCode.equals(selectedCurrency, ignoreCase = true) &&
+                (selectedAccountId == null || tx.accountId == selectedAccountId) &&
+                tx.timestampEpochMs >= prevStartMs && tx.timestampEpochMs < prevEndExclMs
         }
     }
 
-    val scopedPrevious = remember(transactions, selectedCurrency, selectedAccountId, prevStartDate, prevEndDate) {
-        transactions.filter { tx ->
-            val d = Instant.ofEpochMilli(tx.timestampEpochMs).atZone(zone).toLocalDate()
-            tx.currencyCode.equals(selectedCurrency, ignoreCase = true) &&
-                (selectedAccountId == null || tx.accountId == selectedAccountId) &&
-                !d.isBefore(prevStartDate) && !d.isAfter(prevEndDate)
-        }
-    }
-
-    val currIncome = remember(scopedCurrent) { scopedCurrent.filter { it.type == TransactionType.INCOME }.sumOf { it.amountMinor } }
-    val currExpense = remember(scopedCurrent) { scopedCurrent.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountMinor } }
-    val prevExpense = remember(scopedPrevious) { scopedPrevious.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountMinor } }
+    // Shared AccountingEngine totals (transfer fees counted once in spending; transfers excluded from income/spending principal)
+    val currIncome = remember(scopedCurrent) { scopedCurrent.sumOf { AccountingEngine.incomeForTransaction(it) } }
+    val currExpense = remember(scopedCurrent) { scopedCurrent.sumOf { AccountingEngine.spendingForTransaction(it) } }
     val currNet = currIncome - currExpense
-    val expenseDeltaPct = if (prevExpense > 0L) (((currExpense - prevExpense).toDouble() / prevExpense) * 100).roundToInt() else null
+
+    val prevIncome = remember(scopedPrevious) { scopedPrevious.sumOf { AccountingEngine.incomeForTransaction(it) } }
+    val prevExpense = remember(scopedPrevious) { scopedPrevious.sumOf { AccountingEngine.spendingForTransaction(it) } }
+    val prevNet = prevIncome - prevExpense
 
     val catsById = remember(categories) { categories.associateBy { it.id } }
 
-    // Spending by category
-    val categorySlices = remember(scopedCurrent) {
-        scopedCurrent.filter { it.type == TransactionType.EXPENSE }
+    // Split-aware category totals (includes uncategorised + transfer fees so donut reconciles 100% with currExpense!)
+    val categorySlices = remember(scopedCurrent, splitsByTxId) {
+        AccountingEngine.expandCategoryAllocations(scopedCurrent, splitsByTxId, TransactionType.EXPENSE)
             .groupBy { it.categoryId }
             .map { (catId, list) -> catId to list.sumOf { it.amountMinor } }
             .sortedByDescending { it.second }
     }
 
-    // Monthly Income vs Expense & Net Savings (last 6 months)
-    val last6Months = remember(today) { (5 downTo 0).map { YearMonth.from(today).minusMonths(it.toLong()) } }
-    val monthlySeries = remember(transactions, selectedCurrency, selectedAccountId, last6Months) {
-        last6Months.map { ym ->
-            val inMonth = transactions.filter { tx ->
-                val d = Instant.ofEpochMilli(tx.timestampEpochMs).atZone(zone).toLocalDate()
-                tx.currencyCode.equals(selectedCurrency, ignoreCase = true) &&
-                    (selectedAccountId == null || tx.accountId == selectedAccountId) &&
-                    YearMonth.from(d) == ym
+    // Unified, smart-bucketed series tied strictly to the selectedRange (daily for 7D, weekly for 30D/90D, active months for YTD/1Y)
+    val flowBuckets: List<FlowBucket> = remember(scopedCurrent, selectedRange, startDate, today, zone) {
+        when (selectedRange) {
+            AnalyticsRange.D7 -> {
+                (0L until 7L).map { off ->
+                    val d = startDate.plusDays(off)
+                    val dayTxs = scopedCurrent.filter { Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).toLocalDate() == d }
+                    FlowBucket(
+                        label = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.ENGLISH).take(2),
+                        detailLabel = d.format(shortFmt),
+                        incomeMinor = dayTxs.sumOf { AccountingEngine.incomeForTransaction(it) },
+                        expenseMinor = dayTxs.sumOf { AccountingEngine.spendingForTransaction(it) }
+                    )
+                }
             }
-            val inc = inMonth.filter { it.type == TransactionType.INCOME }.sumOf { it.amountMinor }
-            val exp = inMonth.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountMinor }
-            Triple(ym.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH), inc, exp)
+            AnalyticsRange.D30, AnalyticsRange.D90 -> {
+                val bucketDays = if (selectedRange == AnalyticsRange.D30) 7L else 14L
+                val buckets = mutableListOf<FlowBucket>()
+                var cursor = startDate
+                while (!cursor.isAfter(today)) {
+                    val end = minOf(cursor.plusDays(bucketDays - 1L), today)
+                    val (bStart, bEndExcl) = BalanceAndBudgetEngine.halfOpenRangeEpochMs(cursor, end, zone)
+                    val slice = scopedCurrent.filter { it.timestampEpochMs in bStart until bEndExcl }
+                    buckets += FlowBucket(
+                        label = cursor.format(DateTimeFormatter.ofPattern("d/M", Locale.ENGLISH)),
+                        detailLabel = "${cursor.format(shortFmt)} – ${end.format(shortFmt)}",
+                        incomeMinor = slice.sumOf { AccountingEngine.incomeForTransaction(it) },
+                        expenseMinor = slice.sumOf { AccountingEngine.spendingForTransaction(it) }
+                    )
+                    cursor = end.plusDays(1L)
+                }
+                buckets
+            }
+            AnalyticsRange.YTD, AnalyticsRange.Y1 -> {
+                val allMonths = mutableListOf<YearMonth>()
+                var ym = YearMonth.from(startDate)
+                val endYm = YearMonth.from(today)
+                while (!ym.isAfter(endYm)) {
+                    allMonths += ym
+                    ym = ym.plusMonths(1)
+                }
+                // Trim leading completely empty months so 1 month of data doesn't draw 5–11 empty bars!
+                val firstActiveIdx = allMonths.indexOfFirst { m ->
+                    scopedCurrent.any { YearMonth.from(Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).toLocalDate()) == m }
+                }
+                val visibleMonths = if (firstActiveIdx >= 0) allMonths.drop(firstActiveIdx) else listOf(endYm)
+                visibleMonths.map { m ->
+                    val inMonth = scopedCurrent.filter {
+                        YearMonth.from(Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).toLocalDate()) == m
+                    }
+                    FlowBucket(
+                        label = m.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH),
+                        detailLabel = m.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.ENGLISH)),
+                        incomeMinor = inMonth.sumOf { AccountingEngine.incomeForTransaction(it) },
+                        expenseMinor = inMonth.sumOf { AccountingEngine.spendingForTransaction(it) }
+                    )
+                }
+            }
         }
     }
 
-    // Top Merchants
     val topMerchants = remember(scopedCurrent) {
-        scopedCurrent.filter { it.type == TransactionType.EXPENSE && it.merchant.isNotBlank() }
+        scopedCurrent.filter { AccountingEngine.spendingForTransaction(it) > 0L && it.merchant.isNotBlank() }
             .groupBy { it.merchant }
-            .map { (m, list) -> Triple(m, list.sumOf { it.amountMinor }, list.size) }
+            .map { (m, list) -> Triple(m, list.sumOf { AccountingEngine.spendingForTransaction(it) }, list.size) }
             .sortedByDescending { it.second }
             .take(6)
     }
 
-    // Weekday spending
-    val weekdayTotals = remember(scopedCurrent) {
-        val map = scopedCurrent.filter { it.type == TransactionType.EXPENSE }
+    val weekdayTotals = remember(scopedCurrent, zone) {
+        val map = scopedCurrent.filter { AccountingEngine.spendingForTransaction(it) > 0L }
             .groupBy { Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).dayOfWeek }
-            .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
+            .mapValues { (_, list) -> list.sumOf { AccountingEngine.spendingForTransaction(it) } }
         DayOfWeek.entries.map { dow ->
             dow.getDisplayName(TextStyle.SHORT, Locale.ENGLISH).take(2) to (map[dow] ?: 0L)
         }
     }
 
-    // Daily heatmap (last 28 days)
-    val heatmapDays = remember(transactions, selectedCurrency, selectedAccountId, today) {
-        val byDay = transactions.filter { tx ->
-            tx.type == TransactionType.EXPENSE &&
-                tx.currencyCode.equals(selectedCurrency, ignoreCase = true) &&
-                (selectedAccountId == null || tx.accountId == selectedAccountId)
-        }.groupBy { Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).toLocalDate() }
-            .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
-
-        (27 downTo 0).map { offset ->
+    // Daily heatmap scoped to the selected filter & up to last 28 days inside selected range
+    val heatmapDays = remember(scopedCurrent, startDate, today, zone) {
+        val byDay = scopedCurrent.filter { AccountingEngine.spendingForTransaction(it) > 0L }
+            .groupBy { Instant.ofEpochMilli(it.timestampEpochMs).atZone(zone).toLocalDate() }
+            .mapValues { (_, list) -> list.sumOf { AccountingEngine.spendingForTransaction(it) } }
+        val daysCount = minOf(28, rangeSpanDays.toInt()).coerceAtLeast(7)
+        (daysCount - 1 downTo 0).map { offset ->
             val d = today.minusDays(offset.toLong())
             d to (byDay[d] ?: 0L)
         }
     }
 
-    val chartAnim by animateFloatAsState(targetValue = 1f, animationSpec = tween(500), label = "chartDraw")
+    val chartAnim by animateFloatAsState(targetValue = 1f, animationSpec = tween(420), label = "chartDraw")
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgPrimary)
             .statusBarsPadding(),
-        contentPadding = PaddingValues(start = spacing.md, end = spacing.md, top = spacing.sm, bottom = 112.dp),
+        contentPadding = PaddingValues(
+            start = spacing.md,
+            end = spacing.md,
+            top = spacing.sm,
+            bottom = 124.dp + navBarBottomPadding
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Column {
                 Text("METRICS // LOCAL ENGINE", style = WalletTextStyles.dotLabel, color = colors.textSecondary)
                 Text("Analytics", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
+                Text(
+                    text = "$currentWindowLabel  (vs $prevWindowLabel)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
             }
         }
 
@@ -203,17 +295,22 @@ fun AnalyticsScreen(
                 options = AnalyticsRange.entries,
                 selected = selectedRange,
                 labelOf = { it.label },
-                onSelect = { selectedRange = it }
+                onSelect = { selectedRangeName = it.name }
             )
         }
 
-        // Currency & Account filter chips (strictly never mixes currencies)
+        // Currency & Account filter chips (never combines currencies!)
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(availableCurrencies) { cur ->
                     FilterChip(
                         selected = cur == selectedCurrency,
-                        onClick = { selectedCurrency = cur },
+                        onClick = {
+                            selectedCurrency = cur
+                            if (selectedAccountId != null && accounts.none { it.account.id == selectedAccountId && it.account.currencyCode.equals(cur, true) }) {
+                                selectedAccountId = null
+                            }
+                        },
                         label = { Text(cur) }
                     )
                 }
@@ -239,106 +336,165 @@ fun AnalyticsScreen(
                 WalletEmptyState(
                     title = "No $selectedCurrency data in ${selectedRange.label}",
                     subtitle = "Add transactions or widen the date range to see charts, heatmaps, and comparisons.",
-                    icon = Icons.Outlined.Analytics
+                    icon = Icons.Outlined.Analytics,
+                    showMascot = prefs.pixelMascotEnabled
                 )
             }
         } else {
-            // Period comparison summary bento
+            // Period comparison summary bento (Income, Expense, Net with absolute deltas & safe baseline logic)
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BentoCard(containerColor = colors.incomeSurface, borderColor = null, modifier = Modifier.weight(1f)) {
-                        Text("INCOME", style = WalletTextStyles.dotBadge, color = colors.incomeText)
-                        Spacer(Modifier.height(4.dp))
-                        Text(MoneyMath.format(currIncome, selectedCurrency, moneyConfig), style = WalletTextStyles.amountCompact, color = colors.incomeText, maxLines = 1)
-                    }
-                    BentoCard(containerColor = colors.expenseSurface, borderColor = null, modifier = Modifier.weight(1f)) {
-                        Text("EXPENSE", style = WalletTextStyles.dotBadge, color = colors.expenseText)
-                        Spacer(Modifier.height(4.dp))
-                        Text(MoneyMath.format(currExpense, selectedCurrency, moneyConfig), style = WalletTextStyles.amountCompact, color = colors.expenseText, maxLines = 1)
-                        expenseDeltaPct?.let { pct ->
-                            Text(
-                                text = "${if (pct >= 0) "+" else ""}$pct% vs prev",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.expenseText
-                            )
-                        }
-                    }
-                    BentoCard(containerColor = colors.card, modifier = Modifier.weight(1f)) {
-                        Text("NET", style = WalletTextStyles.dotBadge, color = colors.textSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            MoneyMath.format(currNet, selectedCurrency, moneyConfig, showPlusSign = true),
-                            style = WalletTextStyles.amountCompact,
-                            color = if (currNet >= 0L) colors.incomeText else colors.expenseText,
-                            maxLines = 1
-                        )
-                    }
+                    ComparisonMetricCard(
+                        label = "INCOME",
+                        currentMinor = currIncome,
+                        previousMinor = prevIncome,
+                        currency = selectedCurrency,
+                        moneyConfig = moneyConfig,
+                        prefix = "+",
+                        containerColor = colors.incomeSurface,
+                        contentColor = colors.incomeText,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ComparisonMetricCard(
+                        label = "EXPENSE",
+                        currentMinor = currExpense,
+                        previousMinor = prevExpense,
+                        currency = selectedCurrency,
+                        moneyConfig = moneyConfig,
+                        prefix = "-",
+                        containerColor = colors.expenseSurface,
+                        contentColor = colors.expenseText,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ComparisonMetricCard(
+                        label = "NET",
+                        currentMinor = currNet,
+                        previousMinor = prevNet,
+                        currency = selectedCurrency,
+                        moneyConfig = moneyConfig,
+                        prefix = "",
+                        showPlusOnCurrent = true,
+                        containerColor = colors.card,
+                        contentColor = if (currNet >= 0L) colors.incomeText else colors.expenseText,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
-            // 1. Income vs Expenses Bar Chart (6 months)
+            // 1. Unified Income vs Expenses Bar Chart with interactive tap tooltip + text summary
             item {
+                val bucketBadge = when (selectedRange) {
+                    AnalyticsRange.D7 -> "DAILY"
+                    AnalyticsRange.D30 -> "WEEKLY"
+                    AnalyticsRange.D90 -> "2-WEEK"
+                    AnalyticsRange.YTD, AnalyticsRange.Y1 -> "MONTHLY"
+                }
+                val activeIdx = selectedBucketIdx?.coerceIn(0, flowBuckets.lastIndex) ?: flowBuckets.lastIndex
+                val activeBucket = flowBuckets.getOrNull(activeIdx)
+
                 BentoCard {
-                    WalletSectionHeader(title = "Income vs Expenses", badge = "6 MONTHS")
-                    Spacer(Modifier.height(14.dp))
-                    val maxBar = monthlySeries.maxOfOrNull { max(it.second, it.third) }?.coerceAtLeast(1L) ?: 1L
+                    WalletSectionHeader(title = "Income vs Expenses", badge = "${selectedRange.label} • $bucketBadge")
+                    if (activeBucket != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "${activeBucket.detailLabel}: +${MoneyMath.format(activeBucket.incomeMinor, selectedCurrency, moneyConfig)} in  •  -${MoneyMath.format(activeBucket.expenseMinor, selectedCurrency, moneyConfig)} out",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textPrimary
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    val maxBar = flowBuckets.maxOfOrNull { max(it.incomeMinor, it.expenseMinor) }?.coerceAtLeast(1L) ?: 1L
                     val incomeCol = colors.incomeText
                     val expenseCol = colors.expenseText
+                    val highlightBg = colors.accent.copy(alpha = 0.14f)
+                    val chartSummary = "Income vs Expenses chart across ${flowBuckets.size} ${bucketBadge.lowercase()} periods. Total income ${MoneyMath.format(currIncome, selectedCurrency, moneyConfig)}, total expenses ${MoneyMath.format(currExpense, selectedCurrency, moneyConfig)}."
+
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(148.dp)
+                            .height(144.dp)
+                            .semantics { contentDescription = chartSummary }
                     ) {
-                        val groupW = size.width / monthlySeries.size
-                        val barW = (groupW * 0.28f).coerceAtMost(18.dp.toPx())
-                        val gap = 4.dp.toPx()
-                        monthlySeries.forEachIndexed { idx, (_, inc, exp) ->
+                        val groupW = size.width / flowBuckets.size.coerceAtLeast(1)
+                        val barW = (groupW * 0.28f).coerceIn(4.dp.toPx(), 18.dp.toPx())
+                        val gap = 3.dp.toPx()
+                        flowBuckets.forEachIndexed { idx, bucket ->
                             val centerX = idx * groupW + groupW / 2f
-                            val incH = (inc.toFloat() / maxBar) * size.height * chartAnim
-                            val expH = (exp.toFloat() / maxBar) * size.height * chartAnim
-                            drawRoundRect(
-                                color = incomeCol,
-                                topLeft = Offset(centerX - barW - gap / 2f, size.height - incH),
-                                size = Size(barW, incH.coerceAtLeast(2f)),
-                                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                            )
-                            drawRoundRect(
-                                color = expenseCol,
-                                topLeft = Offset(centerX + gap / 2f, size.height - expH),
-                                size = Size(barW, expH.coerceAtLeast(2f)),
-                                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                            )
+                            if (idx == activeIdx) {
+                                drawRoundRect(
+                                    color = highlightBg,
+                                    topLeft = Offset(idx * groupW + 2f, 0f),
+                                    size = Size((groupW - 4f).coerceAtLeast(4f), size.height),
+                                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                                )
+                            }
+                            val incH = (bucket.incomeMinor.toFloat() / maxBar) * size.height * chartAnim
+                            val expH = (bucket.expenseMinor.toFloat() / maxBar) * size.height * chartAnim
+                            if (bucket.incomeMinor > 0L) {
+                                drawRoundRect(
+                                    color = incomeCol,
+                                    topLeft = Offset(centerX - barW - gap / 2f, size.height - incH),
+                                    size = Size(barW, incH.coerceAtLeast(3f)),
+                                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                                )
+                            }
+                            if (bucket.expenseMinor > 0L) {
+                                drawRoundRect(
+                                    color = expenseCol,
+                                    topLeft = Offset(centerX + gap / 2f, size.height - expH),
+                                    size = Size(barW, expH.coerceAtLeast(3f)),
+                                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
+                    // Tappable bucket labels (accessible alternative to pointer coordinates!)
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        monthlySeries.forEach { (lbl, _, _) ->
+                        flowBuckets.forEachIndexed { idx, bucket ->
+                            val isSel = idx == activeIdx
                             Text(
-                                text = lbl,
+                                text = bucket.label,
                                 style = WalletTextStyles.dotBadge,
-                                color = colors.textSecondary,
-                                modifier = Modifier.weight(1f),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                color = if (isSel) (if (colors.isDark) colors.accent else colors.textPrimary) else colors.textSecondary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { selectedBucketIdx = idx }
+                                    .padding(vertical = 4.dp),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
                             )
                         }
                     }
                 }
             }
 
-            // 2. Spending by Category Donut Chart (tap category to jump to Activity)
+            // 2. Split-Aware Spending by Category Donut Chart + Drill-down
             if (categorySlices.isNotEmpty()) {
                 item {
                     BentoCard {
-                        WalletSectionHeader(title = "Spending by Category", badge = "TAP TO FILTER")
-                        Spacer(Modifier.height(14.dp))
+                        WalletSectionHeader(title = "Spending by Category", badge = "SPLIT-AWARE")
+                        Spacer(Modifier.height(12.dp))
                         val totalExp = categorySlices.sumOf { it.second }.coerceAtLeast(1L)
+                        val selectedSlice = (selectedCategoryTooltip as? DonutSelection.Slice)?.let { sel ->
+                            categorySlices.firstOrNull { it.first == sel.categoryId }
+                        }
+                        val donutDesc = categorySlices.take(5).joinToString(", ") { (cid, amt) ->
+                            "${cid?.let { catsById[it]?.name } ?: "Uncategorised"} ${MoneyMath.format(amt, selectedCurrency, moneyConfig)}"
+                        }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(176.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Canvas(modifier = Modifier.size(164.dp)) {
+                            Canvas(
+                                modifier = Modifier
+                                    .size(164.dp)
+                                    .semantics { contentDescription = "Spending by category: $donutDesc" }
+                            ) {
                                 val stroke = Stroke(width = 24.dp.toPx(), cap = StrokeCap.Butt)
                                 var startAngle = -90f
                                 categorySlices.forEach { (catId, amt) ->
@@ -355,9 +511,16 @@ fun AnalyticsScreen(
                                 }
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("TOTAL", style = WalletTextStyles.dotBadge, color = colors.textSecondary)
                                 Text(
-                                    MoneyMath.format(totalExp, selectedCurrency, moneyConfig),
+                                    text = if (selectedSlice != null) {
+                                        (selectedSlice.first?.let { catsById[it]?.name } ?: "Uncategorised").uppercase()
+                                    } else "TOTAL",
+                                    style = WalletTextStyles.dotBadge,
+                                    color = colors.textSecondary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    MoneyMath.format(selectedSlice?.second ?: totalExp, selectedCurrency, moneyConfig),
                                     style = WalletTextStyles.amountMedium,
                                     color = colors.textPrimary
                                 )
@@ -368,14 +531,18 @@ fun AnalyticsScreen(
                             categorySlices.take(8).forEach { (catId, amt) ->
                                 val cat = catId?.let { catsById[it] }
                                 val pct = ((amt * 100L) / totalExp).toInt()
+                                val isHighlighted = selectedCategoryTooltip == DonutSelection.Slice(catId)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(colors.bgSecondary)
+                                        .background(if (isHighlighted) colors.accent.copy(alpha = 0.16f) else colors.bgSecondary)
                                         .clickable {
-                                            selectedCategoryTooltip = catId
-                                            if (catId != null) onCategoryTap(catId)
+                                            if (isHighlighted && catId != null) {
+                                                onCategoryTap(catId)
+                                            } else {
+                                                selectedCategoryTooltip = DonutSelection.Slice(catId)
+                                            }
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -404,46 +571,92 @@ fun AnalyticsScreen(
                                 }
                             }
                         }
+                        val drillCatId = (selectedCategoryTooltip as? DonutSelection.Slice)?.categoryId
+                        if (drillCatId != null) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { onCategoryTap(drillCatId) },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text("View matching Activity entries →", color = if (colors.isDark) colors.accent else colors.textPrimary)
+                            }
+                        }
                     }
                 }
             }
 
-            // 3. Monthly Savings & Net Worth Trend Line
+            // 3. Net Savings Trend Line (unified with selectedRange + interactive point selector + text equivalent)
             item {
+                val activeTIdx = selectedTrendIdx?.coerceIn(0, flowBuckets.lastIndex) ?: flowBuckets.lastIndex
+                val activePoint = flowBuckets.getOrNull(activeTIdx)
                 BentoCard {
-                    WalletSectionHeader(title = "Monthly Net Savings", badge = "TREND")
-                    Spacer(Modifier.height(12.dp))
-                    val netPoints = monthlySeries.map { it.second - it.third }
+                    WalletSectionHeader(title = "Net Cash Flow Trend", badge = selectedRange.label)
+                    if (activePoint != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "${activePoint.detailLabel}: ${MoneyMath.format(activePoint.netMinor, selectedCurrency, moneyConfig, showPlusSign = true)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (activePoint.netMinor >= 0L) colors.incomeText else colors.expenseText
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val netPoints = flowBuckets.map { it.netMinor }
                     val minV = netPoints.minOrNull() ?: 0L
                     val maxV = netPoints.maxOrNull() ?: 1L
                     val span = (maxV - minV).coerceAtLeast(1L).toFloat()
                     val lineCol = colors.accent
+                    val trendSummary = "Net cash flow trend over ${selectedRange.label}: total net ${MoneyMath.format(currNet, selectedCurrency, moneyConfig, showPlusSign = true)}."
+
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(112.dp)
+                            .height(108.dp)
+                            .semantics { contentDescription = trendSummary }
                     ) {
-                        val stepX = size.width / (netPoints.size - 1).coerceAtLeast(1)
+                        val stepX = if (netPoints.size > 1) size.width / (netPoints.size - 1) else size.width / 2f
                         val path = Path()
                         netPoints.forEachIndexed { i, v ->
-                            val x = i * stepX
+                            val x = if (netPoints.size > 1) i * stepX else size.width / 2f
                             val y = size.height - ((v - minV) / span) * (size.height - 16.dp.toPx()) - 8.dp.toPx()
                             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                         }
-                        drawPath(path, lineCol, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        if (netPoints.size > 1) {
+                            drawPath(path, lineCol, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        }
                         netPoints.forEachIndexed { i, v ->
-                            val x = i * stepX
+                            val x = if (netPoints.size > 1) i * stepX else size.width / 2f
                             val y = size.height - ((v - minV) / span) * (size.height - 16.dp.toPx()) - 8.dp.toPx()
-                            drawCircle(lineCol, 4.dp.toPx(), Offset(x, y))
+                            drawCircle(
+                                color = lineCol,
+                                radius = if (i == activeTIdx) 6.dp.toPx() else 3.5.dp.toPx(),
+                                center = Offset(x, y)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        flowBuckets.forEachIndexed { idx, bucket ->
+                            Text(
+                                text = bucket.label,
+                                style = WalletTextStyles.dotBadge,
+                                color = if (idx == activeTIdx) (if (colors.isDark) colors.accent else colors.textPrimary) else colors.textSecondary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { selectedTrendIdx = idx }
+                                    .padding(vertical = 3.dp),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
 
-            // 4. Daily Spending Heatmap (28 days dot-matrix grid)
+            // 4. Daily Spending Heatmap (scoped to current range, up to 28 days)
             item {
                 BentoCard {
-                    WalletSectionHeader(title = "Daily Spending Heatmap", badge = "28 DAYS")
+                    WalletSectionHeader(title = "Daily Spending Heatmap", badge = "${heatmapDays.size} DAYS")
                     Spacer(Modifier.height(10.dp))
                     val maxDay = heatmapDays.maxOfOrNull { it.second }?.coerceAtLeast(1L) ?: 1L
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -462,7 +675,10 @@ fun AnalyticsScreen(
                                             .weight(1f)
                                             .height(30.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(cellColor),
+                                            .background(cellColor)
+                                            .semantics {
+                                                contentDescription = "${d.format(shortFmt)}: ${MoneyMath.format(amt, selectedCurrency, moneyConfig)} spent"
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -481,7 +697,7 @@ fun AnalyticsScreen(
             // 5. Spending by Weekday
             item {
                 BentoCard {
-                    WalletSectionHeader(title = "Spending by Weekday", badge = "PATTERN")
+                    WalletSectionHeader(title = "Spending by Weekday", badge = selectedRange.label)
                     Spacer(Modifier.height(12.dp))
                     val maxWd = weekdayTotals.maxOfOrNull { it.second }?.coerceAtLeast(1L) ?: 1L
                     Row(
@@ -494,16 +710,20 @@ fun AnalyticsScreen(
                         weekdayTotals.forEach { (dayLabel, amt) ->
                             val frac = (amt.toFloat() / maxWd).coerceIn(0.06f, 1f)
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics {
+                                        contentDescription = "$dayLabel: ${MoneyMath.format(amt, selectedCurrency, moneyConfig)}"
+                                    },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Bottom
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .fillMaxHeight(frac * 0.78f)
+                                        .fillMaxWidth(0.65f)
+                                        .height((82 * frac * chartAnim).dp)
                                         .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                        .background(colors.secondaryAccent)
+                                        .background(if (amt == maxWd && amt > 0L) colors.accent else colors.secondaryAccent)
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(dayLabel, style = WalletTextStyles.dotBadge, color = colors.textSecondary)
@@ -518,16 +738,16 @@ fun AnalyticsScreen(
                 item {
                     BentoCard {
                         WalletSectionHeader(title = "Top Merchants", badge = "${topMerchants.size}")
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            topMerchants.forEach { (merch, sum, count) ->
+                            topMerchants.forEach { (name, sum, count) ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(merch, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(name, style = MaterialTheme.typography.titleSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("$count payment${if (count == 1) "" else "s"}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                                     }
                                     Text(
@@ -546,31 +766,74 @@ fun AnalyticsScreen(
             if (budgets.isNotEmpty() || recurringRules.isNotEmpty()) {
                 item {
                     BentoCard {
-                        WalletSectionHeader(title = "Budgets & Recurring", badge = "SNAPSHOT")
+                        WalletSectionHeader(title = "Recurring & Budgets", badge = selectedCurrency)
                         Spacer(Modifier.height(8.dp))
-                        budgets.take(3).forEach { bs ->
-                            val pct = (bs.percentUsed * 100f).roundToInt()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(bs.budget.name, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                Text("$pct% used", style = WalletTextStyles.dotBadge, color = if (pct >= 100) colors.expenseText else colors.incomeText)
+                        val (estMo, estYr) = BalanceAndBudgetEngine.subscriptionCostSummary(recurringRules, selectedCurrency)
+                        Text(
+                            "Recurring bills: ${MoneyMath.format(estMo, selectedCurrency, moneyConfig)}/mo • ${MoneyMath.format(estYr, selectedCurrency, moneyConfig)}/yr",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary
+                        )
+                        if (budgets.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            budgets.filter { it.budget.currencyCode.equals(selectedCurrency, true) }.take(4).forEach { st ->
+                                val pct = (st.percentUsed * 100).roundToInt()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(st.budget.name, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                    Text("$pct% used", style = MaterialTheme.typography.labelMedium, color = if (pct >= 100) colors.expenseText else colors.incomeText)
+                                }
                             }
-                        }
-                        if (recurringRules.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "Active recurring rules: ${recurringRules.count { !it.isPaused }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ComparisonMetricCard(
+    label: String,
+    currentMinor: Long,
+    previousMinor: Long,
+    currency: String,
+    moneyConfig: MoneyFormatConfig,
+    prefix: String,
+    showPlusOnCurrent: Boolean = false,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val absDelta = currentMinor - previousMinor
+    val deltaText = when {
+        previousMinor == 0L && currentMinor == 0L -> "No change"
+        previousMinor <= 0L -> "Δ ${MoneyMath.format(absDelta, currency, moneyConfig, showPlusSign = true)}"
+        else -> {
+            val pct = ((absDelta.toDouble() / abs(previousMinor).toDouble()) * 100.0).roundToInt()
+            val sign = if (pct >= 0) "+" else ""
+            "$sign$pct% (${MoneyMath.format(absDelta, currency, moneyConfig, showPlusSign = true)})"
+        }
+    }
+    BentoCard(containerColor = containerColor, borderColor = null, modifier = modifier) {
+        Text(label, style = WalletTextStyles.dotBadge, color = contentColor)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "$prefix${MoneyMath.format(currentMinor, currency, moneyConfig, showPlusSign = showPlusOnCurrent)}",
+            style = WalletTextStyles.amountCompact,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = deltaText,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor.copy(alpha = 0.85f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

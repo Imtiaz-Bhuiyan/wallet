@@ -3,6 +3,7 @@ package app.imtiaz.wallet.domain
 import app.imtiaz.wallet.core.database.entity.CategoryEntity
 import app.imtiaz.wallet.core.database.entity.RecurringRuleEntity
 import app.imtiaz.wallet.core.database.entity.TransactionEntity
+import app.imtiaz.wallet.core.database.entity.TransactionSplitEntity
 import app.imtiaz.wallet.core.model.MoneyFormatConfig
 import app.imtiaz.wallet.core.model.MoneyMath
 import app.imtiaz.wallet.core.model.TransactionType
@@ -38,7 +39,9 @@ object InsightsEngine {
         moneyConfig: MoneyFormatConfig,
         today: LocalDate = LocalDate.now(),
         weekStartsMonday: Boolean = true,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        splitsByTxId: Map<Long, List<TransactionSplitEntity>> = emptyMap(),
+        primaryBudgetId: Long? = null
     ): List<SpendingInsight> {
         val insights = mutableListOf<SpendingInsight>()
         val catById = categories.associateBy { it.id }
@@ -48,20 +51,20 @@ object InsightsEngine {
         val prevMonthSameDay = prevMonthStart.plusDays((today.dayOfMonth - 1L).coerceAtMost(prevMonthStart.lengthOfMonth() - 1L))
 
         val currMonthExpenses = transactions.filter { tx ->
-            tx.type == TransactionType.EXPENSE &&
+            AccountingEngine.spendingForTransaction(tx) > 0L &&
                 tx.currencyCode.equals(currencyCode, ignoreCase = true) &&
                 !toLocalDate(tx.timestampEpochMs, zoneId).isBefore(monthStart) &&
                 !toLocalDate(tx.timestampEpochMs, zoneId).isAfter(today)
         }
         val prevMonthExpenses = transactions.filter { tx ->
-            tx.type == TransactionType.EXPENSE &&
+            AccountingEngine.spendingForTransaction(tx) > 0L &&
                 tx.currencyCode.equals(currencyCode, ignoreCase = true) &&
                 !toLocalDate(tx.timestampEpochMs, zoneId).isBefore(prevMonthStart) &&
                 !toLocalDate(tx.timestampEpochMs, zoneId).isAfter(prevMonthSameDay)
         }
 
-        val currSum = currMonthExpenses.sumOf { it.amountMinor }
-        val prevSum = prevMonthExpenses.sumOf { it.amountMinor }
+        val currSum = currMonthExpenses.sumOf { AccountingEngine.spendingForTransaction(it) }
+        val prevSum = prevMonthExpenses.sumOf { AccountingEngine.spendingForTransaction(it) }
 
         // 1. Month-over-month spending trend
         if (prevSum > 0L && currSum > 0L) {
@@ -86,32 +89,38 @@ object InsightsEngine {
         }
 
         // 2. Remaining daily budget allowance
-        val overallBudget = budgets.firstOrNull { it.budget.categoryId == null } ?: budgets.firstOrNull()
+        val overallBudget = BalanceAndBudgetEngine.selectPrimaryBudget(
+            statuses = budgets,
+            primaryBudgetId = primaryBudgetId,
+            accountId = null,
+            currencyCode = currencyCode
+        )
         if (overallBudget != null) {
             val daily = MoneyMath.format(overallBudget.dailyAllowanceMinor, overallBudget.budget.currencyCode, moneyConfig)
             val pct = (overallBudget.percentUsed * 100).roundToInt()
             insights += SpendingInsight(
                 id = "daily_allowance",
                 tag = "BUDGET",
-                headline = if (overallBudget.remainingMinor >= 0L) {
-                    "$daily/day remaining in ${overallBudget.budget.name}"
-                } else {
-                    "${overallBudget.budget.name} exceeded ($pct%)"
+                headline = when (overallBudget.state) {
+                    BudgetHealthState.OVERSPENT -> "${overallBudget.budget.name} exceeded ($pct%)"
+                    BudgetHealthState.EXHAUSTED -> "${overallBudget.budget.name} fully used (100%)"
+                    else -> "$daily/day remaining in ${overallBudget.budget.name}"
                 },
                 detail = "Used $pct% of your ${MoneyMath.format(overallBudget.effectiveLimitMinor, overallBudget.budget.currencyCode, moneyConfig)} limit.",
                 tone = when {
-                    overallBudget.remainingMinor < 0L -> InsightTone.WARNING
-                    overallBudget.percentUsed >= 0.8f -> InsightTone.NEUTRAL
+                    overallBudget.state == BudgetHealthState.OVERSPENT -> InsightTone.WARNING
+                    overallBudget.state == BudgetHealthState.EXHAUSTED || overallBudget.percentUsed >= 0.8f -> InsightTone.NEUTRAL
                     else -> InsightTone.POSITIVE
                 }
             )
         }
 
-        // 3. Weekly top category spend
+        // 3. Weekly top category spend (split-aware)
         val firstDayOfWeek = if (weekStartsMonday) DayOfWeek.MONDAY else DayOfWeek.SUNDAY
         val weekStart = today.with(TemporalAdjusters.previousOrSame(firstDayOfWeek))
         val weekExpenses = currMonthExpenses.filter { !toLocalDate(it.timestampEpochMs, zoneId).isBefore(weekStart) }
-        val topWeekCat = weekExpenses.groupBy { it.categoryId }
+        val topWeekCat = AccountingEngine.expandCategoryAllocations(weekExpenses, splitsByTxId, TransactionType.EXPENSE)
+            .groupBy { it.categoryId }
             .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
             .maxByOrNull { it.value }
         if (topWeekCat != null && topWeekCat.value > 0L) {
@@ -125,8 +134,9 @@ object InsightsEngine {
             )
         }
 
-        // 4. Highest spending category this month
-        val topMonthCat = currMonthExpenses.groupBy { it.categoryId }
+        // 4. Highest spending category this month (split-aware)
+        val topMonthCat = AccountingEngine.expandCategoryAllocations(currMonthExpenses, splitsByTxId, TransactionType.EXPENSE)
+            .groupBy { it.categoryId }
             .mapValues { (_, list) -> list.sumOf { it.amountMinor } }
             .maxByOrNull { it.value }
         if (topMonthCat != null && topMonthCat.value > 0L) {

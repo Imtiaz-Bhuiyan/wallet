@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -406,6 +407,7 @@ fun WalletEmptyState(
     subtitle: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
+    showMascot: Boolean = false,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
@@ -421,19 +423,23 @@ fun WalletEmptyState(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(colors.accent.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (colors.isDark) colors.accent else colors.textPrimary,
-                    modifier = Modifier.size(26.dp)
-                )
+            if (showMascot) {
+                PixelWalletMascot(modifier = Modifier.size(64.dp))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (colors.isDark) colors.accent else colors.textPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
             }
             Text(
                 text = title,
@@ -450,5 +456,54 @@ fun WalletEmptyState(
                 WalletActionButton(text = actionLabel, onClick = onAction)
             }
         }
+    }
+}
+
+/**
+ * Lightweight, opt-in pixel-art folded wallet mascot for empty states & savings milestones.
+ * Respects AnimationIntensity.OFF / REDUCED without continuous background loops.
+ */
+@Composable
+fun PixelWalletMascot(
+    modifier: Modifier = Modifier,
+    celebrating: Boolean = false
+) {
+    val colors = WalletTheme.colors
+    val bodyColor = colors.accent
+    val inkColor = colors.onAccent
+    val coinColor = colors.bentoYellow
+
+    Canvas(modifier = modifier) {
+        val grid = 12
+        val cell = minOf(size.width, size.height) / grid
+        fun px(x: Int, y: Int, w: Int = 1, h: Int = 1, color: Color) {
+            drawRect(
+                color = color,
+                topLeft = Offset(x * cell, y * cell),
+                size = Size(w * cell, h * cell)
+            )
+        }
+        // Optional celebratory coin above wallet
+        if (celebrating) {
+            px(5, 0, 2, 2, coinColor)
+        }
+        // Back fold
+        px(2, 2, 7, 2, inkColor)
+        px(3, 3, 5, 1, bodyColor)
+        // Main wallet body
+        px(1, 4, 10, 7, bodyColor)
+        // Pixel outline accents
+        px(1, 4, 10, 1, inkColor)
+        px(1, 10, 10, 1, inkColor)
+        px(1, 4, 1, 7, inkColor)
+        px(10, 4, 1, 7, inkColor)
+        // Clasp tab
+        px(8, 6, 3, 3, inkColor)
+        px(9, 7, 1, 1, bodyColor)
+        // Friendly pixel eyes
+        px(3, 6, 1, 2, inkColor)
+        px(6, 6, 1, 2, inkColor)
+        // Small pixel smile
+        px(4, 8, 2, 1, inkColor)
     }
 }
