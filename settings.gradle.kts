@@ -20,7 +20,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "wallet-native-android"
+rootProject.name = "wallet"
 include(":app")
 include(":test-bank-notifier")
 include(":macrobenchmark")

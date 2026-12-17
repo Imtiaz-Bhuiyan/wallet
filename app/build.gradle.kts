@@ -26,7 +26,7 @@ val customAppId = project.findProperty("walletAppId")?.toString()?.takeIf { it.i
 val githubOwner = project.findProperty("walletGithubOwner")?.toString()?.takeIf { it.isNotBlank() }
     ?: "Imtiaz-Bhuiyan"
 val githubRepo = project.findProperty("walletGithubRepo")?.toString()?.takeIf { it.isNotBlank() }
-    ?: "wallet-native-android"
+    ?: "wallet"
 
 android {
     namespace = "app.imtiaz.wallet"

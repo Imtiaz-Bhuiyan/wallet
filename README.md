@@ -10,14 +10,14 @@
 Native **Kotlin & Jetpack Compose** • Exact integer accounting • Zero ads, subscriptions, trackers, or mandatory accounts
 
 <p>
-  <a href="https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Imtiaz-Bhuiyan/wallet-native-android?style=for-the-badge&color=C0F902&labelColor=101010&label=Download%20APK" alt="Download Latest Release" />
+  <a href="https://github.com/Imtiaz-Bhuiyan/wallet/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Imtiaz-Bhuiyan/wallet?style=for-the-badge&color=C0F902&labelColor=101010&label=Download%20APK" alt="Download Latest Release" />
   </a>
-  <a href="https://github.com/Imtiaz-Bhuiyan/wallet-native-android/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/Imtiaz-Bhuiyan/wallet-native-android/ci.yml?branch=main&style=for-the-badge&labelColor=101010&label=Android%20CI" alt="Android CI" />
+  <a href="https://github.com/Imtiaz-Bhuiyan/wallet/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/Imtiaz-Bhuiyan/wallet/ci.yml?branch=main&style=for-the-badge&labelColor=101010&label=Android%20CI" alt="Android CI" />
   </a>
-  <a href="https://github.com/Imtiaz-Bhuiyan/wallet-native-android/actions/workflows/release.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/Imtiaz-Bhuiyan/wallet-native-android/release.yml?style=for-the-badge&labelColor=101010&label=Signed%20Releases" alt="Signed Releases" />
+  <a href="https://github.com/Imtiaz-Bhuiyan/wallet/actions/workflows/release.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/Imtiaz-Bhuiyan/wallet/release.yml?style=for-the-badge&labelColor=101010&label=Signed%20Releases" alt="Signed Releases" />
   </a>
 </p>
 
@@ -26,7 +26,7 @@ Native **Kotlin & Jetpack Compose** • Exact integer accounting • Zero ads, s
   <img src="https://img.shields.io/badge/Kotlin-2.0-BCA7FF?style=flat-square&logo=kotlin&logoColor=101010&labelColor=1B1B1B" alt="Kotlin 2.0" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-D2F86A?style=flat-square&logo=jetpackcompose&logoColor=101010&labelColor=1B1B1B" alt="Jetpack Compose Material 3" />
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/Imtiaz-Bhuiyan/wallet-native-android?style=flat-square&color=FFD66B&labelColor=1B1B1B" alt="MIT License" />
+    <img src="https://img.shields.io/github/license/Imtiaz-Bhuiyan/wallet?style=flat-square&color=FFD66B&labelColor=1B1B1B" alt="MIT License" />
   </a>
   <img src="https://img.shields.io/badge/Cost-Free%20Forever-68E5A1?style=flat-square&labelColor=1B1B1B" alt="Free Forever" />
 </p>
@@ -50,7 +50,7 @@ Native **Kotlin & Jetpack Compose** • Exact integer accounting • Zero ads, s
 
 | I want to… | Go directly to |
 | :--- | :--- |
-| **Download & install Wallet on Android** | [Download and Editions](#download-and-editions) · [Latest GitHub Release](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest) |
+| **Download & install Wallet on Android** | [Download and Editions](#download-and-editions) · [Latest GitHub Release](https://github.com/Imtiaz-Bhuiyan/wallet/releases/latest) |
 | **See the interface first** | [Screenshots (Dark & Light Mode)](#screenshots) |
 | **Import from other apps or back up my data** | [Import, Backup and Sync](#import-backup-and-sync) · [Encrypted Cloud Sync Guide](docs/CLOUD_SYNC.md) |
 | **Audit permissions, encryption & signing** | [Privacy and Security](#privacy-and-security) · [Security Policy](SECURITY.md) |
@@ -78,17 +78,17 @@ Real, unedited **Wallet 3.0** captures running on Android 14 (API 34) with synth
 
 ## Download and Editions
 
-Wallet publishes two signed APKs on [GitHub Releases](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest), plus a Google Play build variant:
+Wallet publishes two signed APKs on [GitHub Releases](https://github.com/Imtiaz-Bhuiyan/wallet/releases/latest), plus a Google Play build variant:
 
 | Edition | Best For | Bank Notification Auto Capture | In-App Verified Updates | Download |
 | :--- | :--- | :---: | :---: | :---: |
-| **Standard** *(Recommended)* | **Most users** — smooth install with no Play Protect notification-listener warnings | Omitted | Included | [`wallet-standard-v*.apk`](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest) |
-| **Auto Capture** | **Power users** — automatic local capture from LHV, Swedbank, SEB, Revolut, Wise & Google Wallet alerts | Included *(opt-in)* | Included | [`wallet-autocapture-v*.apk`](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest) |
+| **Standard** *(Recommended)* | **Most users** — smooth install with no Play Protect notification-listener warnings | Omitted | Included | [`wallet-standard-v*.apk`](https://github.com/Imtiaz-Bhuiyan/wallet/releases/latest) |
+| **Auto Capture** | **Power users** — automatic local capture from LHV, Swedbank, SEB, Revolut, Wise & Google Wallet alerts | Included *(opt-in)* | Included | [`wallet-autocapture-v*.apk`](https://github.com/Imtiaz-Bhuiyan/wallet/releases/latest) |
 | **Play Standard** | Future Google Play Store distribution | Omitted | Google Play only | Source build variant |
 
 ### How to Install & Stay Updated
 
-1. Open the [**Latest Release**](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest) page.
+1. Open the [**Latest Release**](https://github.com/Imtiaz-Bhuiyan/wallet/releases/latest) page.
 2. Download **`wallet-standard-v*.apk`** (or **`wallet-autocapture-v*.apk`** if you want local bank notification reading).
 3. Tap the APK to install. Future updates can be checked and installed directly inside Wallet under **More → App Updates**.
 
@@ -210,7 +210,7 @@ Install **Standard** unless you specifically want Wallet to read incoming bank a
 <details>
 <summary><strong>How do I update Wallet without losing my data?</strong></summary>
 
-Open **More → App Updates → Check for Updates** (or download the newer APK of the same or alternate edition from [Releases](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest)). All releases share the same app ID and signing certificate, and Room runs tested database migrations automatically on launch.
+Open **More → App Updates → Check for Updates** (or download the newer APK of the same or alternate edition from [Releases](https://github.com/Imtiaz-Bhuiyan/wallet/releases/latest)). All releases share the same app ID and signing certificate, and Room runs tested database migrations automatically on launch.
 
 </details>
 
@@ -251,8 +251,8 @@ When both day and month are `<= 12` (such as `03/04/2026`), Wallet flags the row
 **Prerequisites:** **JDK 17** and **Android SDK 35** (`compileSdk = 35`, `minSdk = 26`).
 
 ```bash
-git clone https://github.com/Imtiaz-Bhuiyan/wallet-native-android.git
-cd wallet-native-android
+git clone https://github.com/Imtiaz-Bhuiyan/wallet.git
+cd wallet
 
 # Run all 44 unit, accounting, regression, parser, CSV, backup, sync & 50k scale tests (both editions = 88 runs)
 ./gradlew :app:testGithubStandardDebugUnitTest :app:testGithubAutocaptureDebugUnitTest

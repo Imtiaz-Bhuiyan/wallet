@@ -16,7 +16,7 @@ Wallet is engineered from the ground up as a **privacy-first, offline-first** pe
 
 ## Release Signing Certificate Fingerprint
 
-Official signed APKs published on [GitHub Releases](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases) are always signed with the same persistent 4096-bit RSA release key:
+Official signed APKs published on [GitHub Releases](https://github.com/Imtiaz-Bhuiyan/wallet/releases) are always signed with the same persistent 4096-bit RSA release key:
 
 - **Package Name:** `app.imtiaz.wallet.v2`
 - **SHA-1:** `FF:9F:BC:61:C0:7B:92:BB:0E:25:49:AB:46:F0:3A:DE:E8:09:4C:8E`
@@ -33,5 +33,5 @@ apksigner verify --print-certs wallet-standard-v3.0.0.apk
 If you discover a security issue (e.g., cryptographic weakness, update verification bypass, notification privacy leak, or database migration bug):
 
 1. **Do not** open a public issue with sensitive exploit details.
-2. Report privately via [GitHub Security Advisories](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/security/advisories/new) or contact the maintainer directly.
+2. Report privately via [GitHub Security Advisories](https://github.com/Imtiaz-Bhuiyan/wallet/security/advisories/new) or contact the maintainer directly.
 3. Include affected version, Android OS version, reproduction steps, and expected vs. actual behavior.

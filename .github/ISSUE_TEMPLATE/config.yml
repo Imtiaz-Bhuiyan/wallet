@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security & Privacy Policy
-    url: https://github.com/Imtiaz-Bhuiyan/wallet-native-android/blob/main/SECURITY.md
+    url: https://github.com/Imtiaz-Bhuiyan/wallet/blob/main/SECURITY.md
     about: Read Wallet's encryption, signing verification, and responsible disclosure guidelines.
   - name: Cloud Sync Setup Guide
-    url: https://github.com/Imtiaz-Bhuiyan/wallet-native-android/blob/main/docs/CLOUD_SYNC.md
+    url: https://github.com/Imtiaz-Bhuiyan/wallet/blob/main/docs/CLOUD_SYNC.md
     about: Step-by-step free Google Cloud OAuth setup for zero-knowledge Google Drive Sync.
