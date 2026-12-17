@@ -52,7 +52,7 @@ Native **Kotlin & Jetpack Compose** • Exact integer accounting • Zero ads, s
 | :--- | :--- |
 | **Download & install Wallet on Android** | [Download and Editions](#download-and-editions) · [Latest GitHub Release](https://github.com/Imtiaz-Bhuiyan/wallet-native-android/releases/latest) |
 | **See the interface first** | [Screenshots (Dark & Light Mode)](#screenshots) |
-| **Import from Saldori or back up my data** | [Import, Backup and Sync](#import-backup-and-sync) · [Encrypted Cloud Sync Guide](docs/CLOUD_SYNC.md) |
+| **Import from other apps or back up my data** | [Import, Backup and Sync](#import-backup-and-sync) · [Encrypted Cloud Sync Guide](docs/CLOUD_SYNC.md) |
 | **Audit permissions, encryption & signing** | [Privacy and Security](#privacy-and-security) · [Security Policy](SECURITY.md) |
 | **Build from source or contribute** | [For Developers](#for-developers) · [Contributing Guide](CONTRIBUTING.md) |
 
@@ -125,7 +125,7 @@ In-app updates enforce **strict edition matching** (never falling back across ed
 | **Budgets & Goals** | Unlimited overall, category, and account budgets with user-selectable Home Primary Budget, exact daily spending allowance, alert thresholds (`50% / 75% / 90% / 100%`), savings goals, recurring bills & subscriptions, and a financial calendar. |
 | **Analytics & Reports** | Scoped `7D / 30D / 90D / YTD / 1Y` charts (donut, income vs expense, balance trend, weekday breakdown, top merchants) with interactive tap tooltips, previous-period comparisons, selectable Monthly Report, and paginated PDF financial reports. |
 | **Automation & Widgets** | Local on-device bank notification parser with Review Inbox & duplicate protection *(Auto Capture edition)*, smart merchant categorisation rules, offline ML Kit receipt OCR + local Receipt Gallery, and **7 Jetpack Glance home screen widgets**. |
-| **Backup, Sync & Integrity** | Saldori CSV & Wallet CSV v3 import/export, full JSON and `AES-256-GCM` encrypted local backups, optional zero-knowledge Google Drive Sync, and a non-destructive **Ledger Health Audit** tool. |
+| **Backup, Sync & Integrity** | Other finance app CSV & Wallet CSV v3 import/export, full JSON and `AES-256-GCM` encrypted local backups, optional zero-knowledge Google Drive Sync, and a non-destructive **Ledger Health Audit** tool. |
 | **Design & Security** | Dark, Light, AMOLED Black, custom accents, Material You dynamic colours, 4 adaptive app icons, customisable Home layout, PIN + Biometric lock, Privacy Mode (including widgets), and screenshot protection (`FLAG_SECURE`). |
 
 <details>
@@ -166,7 +166,7 @@ Read the complete security architecture and vulnerability disclosure policy in [
 
 ## Import, Backup and Sync
 
-- **Saldori CSV:** Direct import with UTF-8 BOM support, quoted values, decimal commas, duplicate detection, row-level diagnostics, opening balance prompts, and edit-preserving batch undo.
+- **Finance apps CSV:** Direct import with UTF-8 BOM support, quoted values, decimal commas, duplicate detection, row-level diagnostics, opening balance prompts, and edit-preserving batch undo.
 - **Wallet CSV v3:** Full transaction interchange preserving transfers, cross-currency credited amounts, fees, adjustments, external references, and split allocations.
 - **Local & Encrypted Backups:** Versioned JSON or password-protected `AES-256-GCM` backups via Android Storage Access Framework, with pre-restore recovery snapshots and Merge/Replace modes.
 - **Zero-Knowledge Google Drive Sync:** Optional multi-device sync using your own private Google Drive app folder — see [docs/CLOUD_SYNC.md](docs/CLOUD_SYNC.md).
@@ -178,7 +178,7 @@ Read the complete security architecture and vulnerability disclosure policy in [
 <details>
 <summary><strong>CSV Format Reference & Migrating from Legacy Wallet</strong></summary>
 
-#### Saldori CSV Example
+#### Other finance app CSV Example
 ```csv
 date,time,type,amount,category,account,payment_method,notes
 2026-11-02,12:14,expense,173,Rent,"New account ",card,
