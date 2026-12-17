@@ -73,6 +73,11 @@ private data class FlowBucket(
     val netMinor: Long get() = incomeMinor - expenseMinor
 }
 
+private sealed interface DonutSelection {
+    data object None : DonutSelection
+    data class Slice(val categoryId: Long?) : DonutSelection
+}
+
 @Composable
 fun AnalyticsScreen(
     transactions: List<TransactionEntity>,
@@ -106,7 +111,9 @@ fun AnalyticsScreen(
     var selectedCurrency by rememberSaveable(prefs.defaultCurrency) { mutableStateOf(prefs.defaultCurrency) }
     var selectedBucketIdx by remember(selectedRange, selectedAccountId, selectedCurrency) { mutableStateOf<Int?>(null) }
     var selectedTrendIdx by remember(selectedRange, selectedAccountId, selectedCurrency) { mutableStateOf<Int?>(null) }
-    var selectedCategoryTooltip by remember(selectedRange, selectedAccountId, selectedCurrency) { mutableStateOf<Long?>(null) }
+    var selectedCategoryTooltip by remember(selectedRange, selectedAccountId, selectedCurrency) {
+        mutableStateOf<DonutSelection>(DonutSelection.None)
+    }
 
     val startDate = remember(selectedRange, today) {
         when (selectedRange) {
@@ -470,7 +477,9 @@ fun AnalyticsScreen(
                         WalletSectionHeader(title = "Spending by Category", badge = "SPLIT-AWARE")
                         Spacer(Modifier.height(12.dp))
                         val totalExp = categorySlices.sumOf { it.second }.coerceAtLeast(1L)
-                        val selectedSlice = categorySlices.firstOrNull { it.first == selectedCategoryTooltip }
+                        val selectedSlice = (selectedCategoryTooltip as? DonutSelection.Slice)?.let { sel ->
+                            categorySlices.firstOrNull { it.first == sel.categoryId }
+                        }
                         val donutDesc = categorySlices.take(5).joinToString(", ") { (cid, amt) ->
                             "${cid?.let { catsById[it]?.name } ?: "Uncategorised"} ${MoneyMath.format(amt, selectedCurrency, moneyConfig)}"
                         }
@@ -503,7 +512,9 @@ fun AnalyticsScreen(
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = selectedSlice?.first?.let { catsById[it]?.name?.uppercase() } ?: "TOTAL",
+                                    text = if (selectedSlice != null) {
+                                        (selectedSlice.first?.let { catsById[it]?.name } ?: "Uncategorised").uppercase()
+                                    } else "TOTAL",
                                     style = WalletTextStyles.dotBadge,
                                     color = colors.textSecondary,
                                     maxLines = 1
@@ -520,17 +531,17 @@ fun AnalyticsScreen(
                             categorySlices.take(8).forEach { (catId, amt) ->
                                 val cat = catId?.let { catsById[it] }
                                 val pct = ((amt * 100L) / totalExp).toInt()
-                                val isHighlighted = selectedCategoryTooltip == catId
+                                val isHighlighted = selectedCategoryTooltip == DonutSelection.Slice(catId)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (isHighlighted) colors.accent.copy(alpha = 0.16f) else colors.bgSecondary)
                                         .clickable {
-                                            if (selectedCategoryTooltip == catId && catId != null) {
+                                            if (isHighlighted && catId != null) {
                                                 onCategoryTap(catId)
                                             } else {
-                                                selectedCategoryTooltip = catId
+                                                selectedCategoryTooltip = DonutSelection.Slice(catId)
                                             }
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -560,10 +571,11 @@ fun AnalyticsScreen(
                                 }
                             }
                         }
-                        if (selectedCategoryTooltip != null) {
+                        val drillCatId = (selectedCategoryTooltip as? DonutSelection.Slice)?.categoryId
+                        if (drillCatId != null) {
                             Spacer(Modifier.height(8.dp))
                             TextButton(
-                                onClick = { selectedCategoryTooltip?.let(onCategoryTap) },
+                                onClick = { onCategoryTap(drillCatId) },
                                 modifier = Modifier.align(Alignment.End)
                             ) {
                                 Text("View matching Activity entries →", color = if (colors.isDark) colors.accent else colors.textPrimary)

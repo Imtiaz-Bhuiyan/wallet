@@ -62,9 +62,9 @@ class WalletInstrumentedUiTest {
         waitForText("DAILY TOOLS")
         captureDeviceScreenshot("05_more_dark")
 
-        // Scroll to Auto Capture, open it, & switch to Parser Lab
+        // Scroll past Auto Capture to Local Backups so Auto Capture sits well above the floating bottom nav bar
         composeRule.onAllNodes(hasScrollToNodeAction()).onFirst()
-            .performScrollToNode(hasText("Auto Capture"))
+            .performScrollToNode(hasText("Local Backups"))
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Auto Capture").performClick()
         waitForText("Auto Capture")
@@ -176,21 +176,21 @@ class WalletInstrumentedUiTest {
             app.imtiaz.wallet.service.WalletNotificationListenerService.isConnected.value
         )
 
-        // 1. Send OTP (must be dropped without saving)
+        // 1. Send OTP (must be dropped without saving) — pass --include-stopped-packages so newly installed notifier wakes on Android 14
         instrumentation.uiAutomation.executeShellCommand(
-            "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
+            "am broadcast --include-stopped-packages -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
                 "--ei id 9001 --es title 'LHV' --es text 'Your verification code is 918273. Do not share.'"
         ).close()
-        Thread.sleep(300)
+        Thread.sleep(350)
         // 2. Send Declined card alert (must NOT create a ledger transaction)
         instrumentation.uiAutomation.executeShellCommand(
-            "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
+            "am broadcast --include-stopped-packages -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
                 "--ei id 9002 --es title 'LHV' --es text 'Payment of EUR 19.99 at Wolt declined'"
         ).close()
-        Thread.sleep(300)
+        Thread.sleep(350)
         // 3. Send valid approved bank payment (must be captured into Room DB)
         instrumentation.uiAutomation.executeShellCommand(
-            "am broadcast -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
+            "am broadcast --include-stopped-packages -a app.imtiaz.testbanknotifier.POST_NOTIFICATION -n app.imtiaz.testbanknotifier/.PostBankNotificationReceiver " +
                 "--ei id 9003 --es title 'LHV' --es text 'Card payment of EUR 12.50 at Rimi Ref:CI-TEST-300'"
         ).close()
 
@@ -271,7 +271,7 @@ class WalletInstrumentedUiTest {
                     amountMinor = 580_00L,
                     currencyCode = "EUR",
                     accountId = mainAcc.id,
-                    categoryId = catId("Rent & Housing", TransactionType.EXPENSE),
+                    categoryId = catId("Rent", TransactionType.EXPENSE),
                     merchant = "Tallinn Apartments",
                     paymentMethod = PaymentMethod.BANK_TRANSFER,
                     timestampEpochMs = epochAt(7, 10, 0)
@@ -302,7 +302,7 @@ class WalletInstrumentedUiTest {
                     amountMinor = 19_50L,
                     currencyCode = "EUR",
                     accountId = mainAcc.id,
-                    categoryId = catId("Dining & Cafes", TransactionType.EXPENSE),
+                    categoryId = catId("Dining", TransactionType.EXPENSE),
                     merchant = "Wolt",
                     paymentMethod = PaymentMethod.CARD,
                     isAutoCaptured = true,
