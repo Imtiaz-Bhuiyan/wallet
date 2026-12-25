@@ -23,6 +23,21 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <package android:name="ee.lhv.app" />
+        <package android:name="ee.lhv.mobile" />
+        <package android:name="ee.swedbank.bank" />
+        <package android:name="com.swedbank.mobile" />
+        <package android:name="com.seb.estonia.mobile.android" />
+        <package android:name="ee.seb.mobiilipank" />
+        <package android:name="ee.cooppank.mobilebank" />
+        <package android:name="ee.luminor.mobile" />
+        <package android:name="com.revolut.revolut" />
+        <package android:name="com.transferwise.android" />
+        <package android:name="com.google.android.apps.walletnfcrel" />
+        <package android:name="com.samsung.android.spay" />
+        <package android:name="com.paypal.android.p2pmobile" />
+        <package android:name="de.number26.android" />
+        <package android:name="app.imtiaz.testbanknotifier" />
     </queries>
 
     <application

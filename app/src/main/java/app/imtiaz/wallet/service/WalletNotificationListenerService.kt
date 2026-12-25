@@ -8,6 +8,8 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import app.imtiaz.wallet.WalletApplication
 import app.imtiaz.wallet.core.model.CaptureStatus
+import app.imtiaz.wallet.domain.BankPackageRegistry
+import app.imtiaz.wallet.domain.NotificationParserEngine
 import app.imtiaz.wallet.widget.WalletWidgetRefresher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+/**
+ * Privacy-safe in-memory status of the most recent notification seen from an approved app.
+ * Never holds raw notification text, amounts, merchants, card numbers, or authentication codes.
+ */
+data class ListenerDiagnostic(
+    val packageName: String,
+    val timestampMs: Long,
+    val outcomeLabel: String
+)
 
 /**
  * Real Android NotificationListenerService for local Auto Capture (Section 9).
@@ -54,18 +66,65 @@ class WalletNotificationListenerService : NotificationListenerService() {
             // Privacy gate FIRST: verify source package is user-approved BEFORE extracting notification text!
             if (!app.container.captureRepository.isApprovedPackageEnabled(pkg)) return@launch
 
-            val extras = sbn.notification?.extras ?: return@launch
-            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-            val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            val notification = sbn.notification ?: return@launch
+            val extras = notification.extras ?: return@launch
 
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+                .ifBlank { extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString().orEmpty() }
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+            val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+            val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.mapNotNull { it?.toString()?.trim()?.takeIf { line -> line.isNotEmpty() } }
+                .orEmpty()
+
+            val expandedParts = buildList {
+                if (rawBigText.isNotBlank() && rawBigText != text) add(rawBigText)
+                textLines.forEach { line ->
+                    if (line != text && line != rawBigText) add(line)
+                }
+                if (subText.isNotBlank() && subText != title && subText != text) add(subText)
+            }
+            val bigText = expandedParts.joinToString("\n").takeIf { it.isNotBlank() }
+
+            // Skip generic notification group summaries (e.g. "2 new notifications") that carry no payment amount
+            val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+            if (isGroupSummary && NotificationParserEngine.extractAmountAndCurrency("$title\n$text\n${bigText.orEmpty()}") == null) {
+                return@launch
+            }
+
+            // When listening to Google Play Services as a companion for Google Wallet, strictly skip unrelated GMS system alerts
+            if (pkg == BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE &&
+                !NotificationParserEngine.isLikelyGmsWalletNotification(title, text, bigText)
+            ) {
+                return@launch
+            }
+
+            val postTime = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
             val outcome = app.container.captureRepository.processIncomingNotification(
                 notificationKey = sbn.key,
                 packageName = pkg,
                 title = title,
                 text = text,
                 bigText = bigText,
-                postTimeMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+                postTimeMs = postTime
+            )
+
+            // Record a privacy-safe diagnostic label (never stores merchant, amount, or raw text)
+            val safeLabel = when {
+                outcome.status == CaptureStatus.AUTO_ADDED -> "Auto-added to ledger"
+                outcome.status == CaptureStatus.PENDING -> "Queued in Review Inbox"
+                outcome.status == CaptureStatus.DUPLICATE -> "Flagged as possible duplicate"
+                outcome.status == CaptureStatus.NEEDS_CLARIFICATION -> "Queued for clarification"
+                outcome.summary.contains("Sensitive", ignoreCase = true) -> "Sensitive/OTP alert dropped"
+                outcome.summary.contains("duplicate", ignoreCase = true) -> "Duplicate skipped"
+                outcome.summary.contains("disabled", ignoreCase = true) -> "Skipped (capture mode disabled)"
+                else -> "Received alert (not a completed payment)"
+            }
+            _lastDiagnostic.value = ListenerDiagnostic(
+                packageName = pkg,
+                timestampMs = postTime,
+                outcomeLabel = safeLabel
             )
 
             if (outcome.storedCaptureId != null) {
@@ -104,10 +163,19 @@ class WalletNotificationListenerService : NotificationListenerService() {
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+        private val _lastDiagnostic = MutableStateFlow<ListenerDiagnostic?>(null)
+        val lastDiagnostic: StateFlow<ListenerDiagnostic?> = _lastDiagnostic.asStateFlow()
+
         fun isPermissionGranted(context: Context): Boolean {
             val cn = ComponentName(context, WalletNotificationListenerService::class.java)
             val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
             return flat.split(":").any { it.equals(cn.flattenToString(), ignoreCase = true) }
+        }
+
+        fun requestRebindSafe(context: Context) {
+            runCatching {
+                requestRebind(ComponentName(context, WalletNotificationListenerService::class.java))
+            }
         }
     }
 }

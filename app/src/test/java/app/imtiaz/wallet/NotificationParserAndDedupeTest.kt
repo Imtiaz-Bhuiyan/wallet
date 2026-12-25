@@ -134,4 +134,77 @@ class NotificationParserAndDedupeTest {
         assertThat(CategorisationEngine.matchCategoryId("Bolt Ride", "", 490L, TransactionType.EXPENSE, rules = rules)).isEqualTo(30L)
         assertThat(CategorisationEngine.matchCategoryId("Rimi Hyper", "", 2200L, TransactionType.EXPENSE, rules = rules)).isEqualTo(10L)
     }
+
+    @Test
+    fun parsesRealLhvAndGoogleWalletEuropeanSymbolFormatsAndUnicodeSpaces() {
+        // Real LHV Play Store package (ee.lhv.app) with trailing € symbol & Unicode NBSP/minus
+        val lhvEuroAfter = NotificationParserEngine.parse(
+            "ee.lhv.app",
+            "Kaardimakse",
+            "−12,50\u00A0€ RIMI EESTI"
+        )
+        assertThat(lhvEuroAfter.decision).isEqualTo(ParseDecision.ACCEPTED)
+        assertThat(lhvEuroAfter.type).isEqualTo(TransactionType.EXPENSE)
+        assertThat(lhvEuroAfter.amountMinor).isEqualTo(1250L)
+        assertThat(lhvEuroAfter.currencyCode).isEqualTo("EUR")
+        assertThat(lhvEuroAfter.merchant).contains("RIMI")
+
+        // LHV short merchant-in-title format
+        val lhvTitleMerchant = NotificationParserEngine.parse(
+            "ee.lhv.app",
+            "Selver",
+            "-8,45 €"
+        )
+        assertThat(lhvTitleMerchant.decision).isEqualTo(ParseDecision.ACCEPTED)
+        assertThat(lhvTitleMerchant.amountMinor).isEqualTo(845L)
+        assertThat(lhvTitleMerchant.merchant).isEqualTo("Selver")
+
+        // Leading plus before € symbol -> INCOME
+        val plusIncome = NotificationParserEngine.parse(
+            "ee.lhv.app",
+            "LHV",
+            "+250,00 € Employer OU"
+        )
+        assertThat(plusIncome.decision).isEqualTo(ParseDecision.ACCEPTED)
+        assertThat(plusIncome.type).isEqualTo(TransactionType.INCOME)
+        assertThat(plusIncome.amountMinor).isEqualTo(25000L)
+
+        // Google Wallet with trailing € symbol & Mastercard last4
+        val gwDirect = NotificationParserEngine.parse(
+            BankPackageRegistry.GOOGLE_WALLET_PACKAGE,
+            "Rimi",
+            "12,50 € • Mastercard •••• 4821"
+        )
+        assertThat(gwDirect.decision).isEqualTo(ParseDecision.ACCEPTED)
+        assertThat(gwDirect.amountMinor).isEqualTo(1250L)
+        assertThat(gwDirect.merchant).isEqualTo("Rimi")
+        assertThat(gwDirect.maskedCard).isEqualTo("4821")
+
+        // Google Wallet delivered via Google Play Services (com.google.android.gms)
+        val gwViaGms = NotificationParserEngine.parse(
+            BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE,
+            "Bolt",
+            "Paid 4,90 € with Visa •••• 1234"
+        )
+        assertThat(gwViaGms.decision).isEqualTo(ParseDecision.ACCEPTED)
+        assertThat(gwViaGms.amountMinor).isEqualTo(490L)
+        assertThat(gwViaGms.merchant).isEqualTo("Bolt")
+        assertThat(gwViaGms.maskedCard).isEqualTo("1234")
+
+        // Non-payment GMS system alert must NEVER be captured
+        val gmsNoise = NotificationParserEngine.parse(
+            BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE,
+            "Google One",
+            "Upgrade storage for 1,99 € / month offer"
+        )
+        assertThat(gmsNoise.decision).isEqualTo(ParseDecision.IGNORED_NON_TRANSACTION)
+    }
+
+    @Test
+    fun bankPackageRegistry_linksLegacyAndPlayStoreAliases() {
+        assertThat(BankPackageRegistry.equivalentPackages("ee.lhv.app")).contains("ee.lhv.mobile")
+        assertThat(BankPackageRegistry.equivalentPackages("ee.swedbank.bank")).contains("com.swedbank.mobile")
+        assertThat(BankPackageRegistry.equivalentPackages("com.seb.estonia.mobile.android")).contains("ee.seb.mobile")
+        assertThat(BankPackageRegistry.equivalentPackages("ee.cooppank.mobilebank")).contains("ee.cooppank.mobile")
+    }
 }

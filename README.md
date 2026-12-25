@@ -101,7 +101,7 @@ Wallet publishes two signed APKs on [GitHub Releases](https://github.com/Imtiaz-
 <details>
 <summary><strong>Verify APK Authenticity (SHA-256 & Signing Certificate)</strong></summary>
 
-Every GitHub Release ships `.sha256` checksum files and signed APKs built with the same persistent 4096-bit RSA release key:
+Every GitHub Release includes SHA-256 checksums in its release notes (plus GitHub's built-in asset digest) and ships signed APKs built with the same persistent 4096-bit RSA release key:
 
 - **Package Name:** `app.imtiaz.wallet.v2`
 - **Signing SHA-1:** `FF:9F:BC:61:C0:7B:92:BB:0E:25:49:AB:46:F0:3A:DE:E8:09:4C:8E`

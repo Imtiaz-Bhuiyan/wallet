@@ -139,7 +139,4 @@ jobs:
           prerelease: ${{ steps.ver.outputs.prerelease }}
           files: |
             release-dist/wallet-standard-${{ steps.ver.outputs.tag }}.apk
-            release-dist/wallet-standard-${{ steps.ver.outputs.tag }}.apk.sha256
             release-dist/wallet-autocapture-${{ steps.ver.outputs.tag }}.apk
-            release-dist/wallet-autocapture-${{ steps.ver.outputs.tag }}.apk.sha256
-            release-dist/update-metadata.json

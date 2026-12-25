@@ -836,4 +836,71 @@ class Wallet30RegressionTest {
         assertThat(futureRes.isValid).isFalse()
         assertThat(futureRes.error).contains("Unsupported future backup schema")
     }
+
+    // Scenario 16: Real LHV (ee.lhv.app) matches legacy alias (ee.lhv.mobile) & Google Wallet covers GMS tap-to-pay only when enabled
+    @Test
+    fun scenario16_lhvAliasAndGoogleWalletGmsCompanionCapture_respectsPrivacyGate(): Unit = runBlocking {
+        val bank = db.accountDao().getAllAccountsSync().first { it.name == "Main Bank" }
+        val now = 1_765_800_000_000L
+
+        // Before enabling Google Wallet, GMS must be strictly blocked at privacy gate
+        assertThat(captureRepo.isApprovedPackageEnabled(BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE)).isFalse()
+
+        // User previously saved legacy LHV alias ee.lhv.mobile -> incoming real ee.lhv.app alert must still match & capture
+        captureRepo.upsertBankApp(
+            BankAppConfigEntity(
+                packageName = "ee.lhv.mobile",
+                displayName = "LHV",
+                isEnabled = true,
+                linkedAccountId = bank.id,
+                expenseCaptureMode = CaptureMode.REVIEW,
+                incomeCaptureMode = CaptureMode.REVIEW
+            )
+        )
+        assertThat(captureRepo.isApprovedPackageEnabled("ee.lhv.app")).isTrue()
+        val lhvOut = captureRepo.processIncomingNotification(
+            notificationKey = "lhv-real-1",
+            packageName = "ee.lhv.app",
+            title = "Kaardimakse",
+            text = "-12,50 € RIMI",
+            bigText = null,
+            postTimeMs = now
+        )
+        assertThat(lhvOut.storedCaptureId).isNotNull()
+        assertThat(lhvOut.status).isEqualTo(CaptureStatus.PENDING)
+
+        // Enabling Google Wallet allows companion GMS tap-to-pay payment alerts while ignoring GMS system noise
+        captureRepo.upsertBankApp(
+            BankAppConfigEntity(
+                packageName = BankPackageRegistry.GOOGLE_WALLET_PACKAGE,
+                displayName = "Google Wallet",
+                isEnabled = true,
+                linkedAccountId = bank.id,
+                expenseCaptureMode = CaptureMode.REVIEW,
+                incomeCaptureMode = CaptureMode.REVIEW
+            )
+        )
+        assertThat(captureRepo.isApprovedPackageEnabled(BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE)).isTrue()
+
+        val gmsPayment = captureRepo.processIncomingNotification(
+            notificationKey = "gms-gw-1",
+            packageName = BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE,
+            title = "Bolt",
+            text = "Paid 4,90 € with Visa •••• 1234",
+            bigText = null,
+            postTimeMs = now + 60_000L
+        )
+        assertThat(gmsPayment.storedCaptureId).isNotNull()
+        assertThat(gmsPayment.status).isEqualTo(CaptureStatus.PENDING)
+
+        val gmsNoise = captureRepo.processIncomingNotification(
+            notificationKey = "gms-noise-1",
+            packageName = BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE,
+            title = "Google One",
+            text = "Upgrade storage for 1,99 € / month",
+            bigText = null,
+            postTimeMs = now + 120_000L
+        )
+        assertThat(gmsNoise.storedCaptureId).isNull()
+    }
 }

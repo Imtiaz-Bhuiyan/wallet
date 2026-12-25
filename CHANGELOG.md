@@ -5,6 +5,20 @@ This project adheres to [Semantic Versioning](https://semver.org/) and increment
 
 ---
 
+## [3.0.1] — 2026-12-25
+### Fixed
+- **Auto Capture for LHV, Estonian Banks & Google Wallet:**
+  - Added verified Play Store package IDs (`ee.lhv.app`, `ee.swedbank.bank`, `com.seb.estonia.mobile.android`, `ee.cooppank.mobilebank`, `ee.luminor.mobile`) and automatic alias matching so existing saved bank configs (`ee.lhv.mobile`, etc.) match real installed apps immediately without reconfiguring.
+  - Added strictly guarded Google Play Services (`com.google.android.gms`) companion matching when **Google Wallet** is enabled so tap-to-pay alerts are captured reliably while non-payment Play Services alerts remain ignored.
+  - Fixed the trailing currency symbol regex bug (`€\b`) that prevented European alerts formatted as `12,50 €` or `8.45 €` from matching, and added Unicode non-breaking space (`\u00A0`) and minus sign (`−`) normalization.
+  - Expanded notification extraction to include `EXTRA_TITLE_BIG`, `EXTRA_TEXT_LINES`, and `EXTRA_SUB_TEXT`, and skipped empty notification group summaries.
+  - Filtered the Auto Capture App Picker to show only apps actually installed on the device, added automatic `ON_RESUME` status refresh + a `Reconnect` rebind button, and added a privacy-safe **Last signal** diagnostic line (never storing raw text, amounts, or merchants).
+
+### Changed
+- Streamlined GitHub Release asset attachments to publish only the two signed APKs (`wallet-standard-v*.apk` and `wallet-autocapture-v*.apk`), while retaining full SHA-256 verification metadata in the release notes and GitHub's native asset digests.
+
+---
+
 ## [3.0.0] — 2026-12-17
 ### Financial Integrity & Accounting Core
 - Introduced centralized **`AccountingEngine`** shared across manual entry, edits, imports, captures, recurring rules, undo, analytics, insights, budgets, widgets, PDF reports, and sync:

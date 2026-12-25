@@ -1,8 +1,13 @@
 package app.imtiaz.wallet.feature.autocapture
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.imtiaz.wallet.BuildConfig
+import app.imtiaz.wallet.domain.BankPackageRegistry
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -40,17 +45,8 @@ import java.time.format.DateTimeFormatter
 data class InstalledAppEntry(
     val packageName: String,
     val label: String,
-    val isKnownBank: Boolean
-)
-
-private val KNOWN_BANK_PACKAGES = linkedMapOf(
-    "ee.lhv.mobile" to "LHV",
-    "com.swedbank.mobile" to "Swedbank",
-    "ee.seb.mobile" to "SEB",
-    "com.revolut.revolut" to "Revolut",
-    "com.transferwise.android" to "Wise",
-    "com.google.android.apps.walletnfcrel" to "Google Wallet",
-    "app.imtiaz.testbanknotifier" to "Synthetic Bank Notifier (QA)"
+    val isKnownBank: Boolean,
+    val isInstalled: Boolean = true
 )
 
 @Composable
@@ -90,7 +86,22 @@ fun AutoCaptureScreen(
     val moneyConfig = prefs.moneyFormatConfig()
 
     val isListenerConnected by WalletNotificationListenerService.isConnected.collectAsState()
+    val lastDiagnostic by WalletNotificationListenerService.lastDiagnostic.collectAsState()
     var permissionGranted by remember { mutableStateOf(WalletNotificationListenerService.isPermissionGranted(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = WalletNotificationListenerService.isPermissionGranted(context)
+                permissionGranted = granted
+                if (granted && !WalletNotificationListenerService.isConnected.value) {
+                    WalletNotificationListenerService.requestRebindSafe(context)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var activeTab by remember { mutableStateOf(0) } // 0 = Inbox, 1 = Bank Apps, 2 = Parser Lab
     var inboxFilter by remember { mutableStateOf<CaptureStatus?>(null) }
     var showAppPickerSheet by remember { mutableStateOf(false) }
@@ -119,23 +130,51 @@ fun AutoCaptureScreen(
         reviewQueueItems.filter { eligibilityById[it.id]?.eligible == false }
     }
 
-    // Discover installed launcher apps via permitted Android PackageManager API
+    // Discover ONLY apps actually installed on this device via permitted Android PackageManager API
     val installedApps = remember {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
         val map = linkedMapOf<String, InstalledAppEntry>()
-        KNOWN_BANK_PACKAGES.forEach { (pkg, label) ->
-            map[pkg] = InstalledAppEntry(pkg, label, isKnownBank = true)
-        }
+
+        // 1. Add all installed launcher apps first (using exact real package names!)
         resolved.forEach { info ->
             val pkg = info.activityInfo.packageName
             if (pkg != context.packageName) {
-                val label = info.loadLabel(pm)?.toString().orEmpty().ifBlank { pkg }
-                map[pkg] = InstalledAppEntry(pkg, label, isKnownBank = pkg in KNOWN_BANK_PACKAGES)
+                val label = info.loadLabel(pm)?.toString().orEmpty().ifBlank { BankPackageRegistry.primaryLabel(pkg) ?: pkg }
+                map[pkg] = InstalledAppEntry(
+                    packageName = pkg,
+                    label = label,
+                    isKnownBank = BankPackageRegistry.isKnownBankPackage(pkg),
+                    isInstalled = true
+                )
             }
         }
-        map.values.sortedWith(compareByDescending<InstalledAppEntry> { it.isKnownBank }.thenBy { it.label.lowercase() })
+
+        // 2. Also probe verified known bank/wallet packages directly (covers installed wallet apps without standard launcher flags)
+        BankPackageRegistry.KNOWN_BANK_LABELS.forEach { (pkg, fallbackLabel) ->
+            if (pkg !in map) {
+                val appInfo = runCatching {
+                    @Suppress("DEPRECATION")
+                    pm.getApplicationInfo(pkg, 0)
+                }.getOrNull()
+                if (appInfo != null) {
+                    val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
+                        .getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackLabel
+                    map[pkg] = InstalledAppEntry(
+                        packageName = pkg,
+                        label = label,
+                        isKnownBank = true,
+                        isInstalled = true
+                    )
+                }
+            }
+        }
+
+        map.values.sortedWith(
+            compareByDescending<InstalledAppEntry> { it.isKnownBank }
+                .thenBy { it.label.lowercase() }
+        )
     }
 
     LazyColumn(
@@ -213,6 +252,17 @@ fun AutoCaptureScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = statusFg
                     )
+                    lastDiagnostic?.let { diag ->
+                        Spacer(Modifier.height(6.dp))
+                        val diagTime = Instant.ofEpochMilli(diag.timestampMs)
+                            .atZone(ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("HH:mm"))
+                        Text(
+                            text = "Last signal ($diagTime • ${BankPackageRegistry.primaryLabel(diag.packageName) ?: diag.packageName}): ${diag.outcomeLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusFg.copy(alpha = 0.88f)
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WalletActionButton(
@@ -227,7 +277,15 @@ fun AutoCaptureScreen(
                             },
                             modifier = Modifier.weight(1f)
                         )
-                        if (capturedItems.isNotEmpty()) {
+                        if (permissionGranted && !isListenerConnected) {
+                            WalletActionButton(
+                                text = "Reconnect",
+                                containerColor = statusFg.copy(alpha = 0.18f),
+                                contentColor = statusFg,
+                                onClick = { WalletNotificationListenerService.requestRebindSafe(context) },
+                                modifier = Modifier.weight(0.65f)
+                            )
+                        } else if (capturedItems.isNotEmpty()) {
                             WalletActionButton(
                                 text = "Clear Log",
                                 containerColor = statusFg.copy(alpha = 0.15f),
@@ -402,6 +460,20 @@ fun AutoCaptureScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.infoText
                                     )
+                                    val companionNote = when {
+                                        cfg.packageName == BankPackageRegistry.GOOGLE_WALLET_PACKAGE ->
+                                            "Covers Google Wallet + Google Pay tap-to-pay alerts"
+                                        BankPackageRegistry.equivalentPackages(cfg.packageName).size > 1 ->
+                                            "Matches all official ${cfg.displayName} package variants"
+                                        else -> null
+                                    }
+                                    if (companionNote != null) {
+                                        Text(
+                                            companionNote,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
                                 }
                                 Switch(
                                     checked = cfg.isEnabled,
@@ -607,7 +679,7 @@ private fun NotificationParserLabCard(
     val colors = WalletTheme.colors
     var sampleTitle by remember { mutableStateOf("LHV") }
     var sampleText by remember { mutableStateOf("Card payment of EUR 12.50 at Rimi. Remaining balance: 412.80 EUR") }
-    var samplePackage by remember { mutableStateOf("ee.lhv.mobile") }
+    var samplePackage by remember { mutableStateOf("ee.lhv.app") }
 
     val parsed = remember(samplePackage, sampleTitle, sampleText) {
         NotificationParserEngine.parse(samplePackage, sampleTitle, sampleText)
@@ -624,11 +696,13 @@ private fun NotificationParserLabCard(
     }
 
     val presets = listOf(
-        "LHV EN" to Triple("ee.lhv.mobile", "LHV", "Card payment of EUR 12.50 at Rimi"),
-        "Swedbank ET" to Triple("com.swedbank.mobile", "Swedbank", "Kaardimakse 8,45 EUR SELVER"),
-        "SEB Income" to Triple("ee.seb.mobile", "SEB", "Kontole laekus 250,00 EUR Employer"),
+        "LHV EN" to Triple("ee.lhv.app", "LHV", "Card payment of EUR 12.50 at Rimi"),
+        "LHV ET (€)" to Triple("ee.lhv.app", "Kaardimakse", "-8,45 € SELVER"),
+        "Google Wallet" to Triple("com.google.android.apps.walletnfcrel", "Rimi", "12,50 € • Mastercard •••• 4821"),
+        "Swedbank ET" to Triple("ee.swedbank.bank", "Swedbank", "Kaardimakse 8,45 EUR SELVER"),
+        "SEB Income" to Triple("com.seb.estonia.mobile.android", "SEB", "Kontole laekus 250,00 EUR Employer"),
         "Revolut" to Triple("com.revolut.revolut", "Revolut", "€4.90 spent at Bolt"),
-        "OTP (Drop)" to Triple("ee.lhv.mobile", "LHV", "Your verification code is 481920. Do not share."),
+        "OTP (Drop)" to Triple("ee.lhv.app", "LHV", "Your verification code is 481920. Do not share."),
         "Declined" to Triple("com.revolut.revolut", "Revolut", "Payment of €19.99 at Wolt declined")
     )
 

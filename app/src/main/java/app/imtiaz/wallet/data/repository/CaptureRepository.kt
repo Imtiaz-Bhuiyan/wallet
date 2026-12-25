@@ -52,8 +52,29 @@ class CaptureRepository(private val db: WalletDatabase) {
     fun observeCaptured(): Flow<List<CapturedNotificationEntity>> = captureDao.observeCaptured()
     fun observePendingCount(): Flow<Int> = captureDao.observePendingCount()
 
+    suspend fun resolveApprovedBankApp(packageName: String): BankAppConfigEntity? {
+        captureDao.getBankApp(packageName)?.let { return it }
+
+        // Match known Play Store / legacy package aliases (e.g. saved ee.lhv.mobile matches incoming ee.lhv.app)
+        val aliases = BankPackageRegistry.equivalentPackages(packageName)
+        if (aliases.size > 1) {
+            val all = captureDao.getAllBankAppsSync()
+            all.firstOrNull { it.packageName in aliases && it.isEnabled }?.let { return it }
+            all.firstOrNull { it.packageName in aliases }?.let { return it }
+        }
+
+        // Google Wallet tap-to-pay alerts are often posted via Google Play Services (com.google.android.gms).
+        // Only treat GMS as approved if the user explicitly enabled Google Wallet.
+        if (packageName == BankPackageRegistry.GOOGLE_PLAY_SERVICES_PACKAGE) {
+            val gw = captureDao.getBankApp(BankPackageRegistry.GOOGLE_WALLET_PACKAGE)
+            if (gw?.isEnabled == true) return gw
+        }
+
+        return null
+    }
+
     suspend fun isApprovedPackageEnabled(packageName: String): Boolean {
-        val cfg = captureDao.getBankApp(packageName) ?: return false
+        val cfg = resolveApprovedBankApp(packageName) ?: return false
         return cfg.isEnabled
     }
 
@@ -106,8 +127,8 @@ class CaptureRepository(private val db: WalletDatabase) {
         bigText: String?,
         postTimeMs: Long
     ): CaptureProcessOutcome = processMutex.withLock {
-        // 1. Privacy gate: ONLY process user-approved banking/payment app packages
-        val appConfig = captureDao.getBankApp(packageName)
+        // 1. Privacy gate: ONLY process user-approved banking/payment app packages (including verified aliases & GMS Google Wallet)
+        val appConfig = resolveApprovedBankApp(packageName)
             ?: return@withLock CaptureProcessOutcome(summary = "Ignored unapproved package")
         if (!appConfig.isEnabled) return@withLock CaptureProcessOutcome(summary = "App disabled")
 
