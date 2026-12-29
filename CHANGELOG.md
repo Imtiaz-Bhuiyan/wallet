@@ -5,6 +5,22 @@ This project adheres to [Semantic Versioning](https://semver.org/) and increment
 
 ---
 
+## [3.0.2] — 2026-12-29
+### Added
+- **Actionable Auto Capture Notifications & In-App Review Prompt:**
+  - Each pending captured transaction now posts its own notification (`Approve €X.XX at Merchant?`) with **Approve**, **Edit**, and **Reject** actions, private lock-screen redaction, and direct `wallet://open/capture/{captureId}` deep linking.
+  - Safe, unambiguous captures can be approved or rejected directly from the notification (strictly idempotent via `CaptureNotificationActionReceiver`, omitted from Standard & Play manifests); unsafe captures (missing account, duplicate, transfer, currency conflict, or clarification needed) open the Edit/review sheet instead of guessing.
+  - Added an oldest-first in-app **Confirm Captured Transaction** bottom sheet (`1 OF N`) shown after unlocking whenever pending captures were ignored or dismissed, with **Approve**, **Edit**, **Reject**, and session-only **Later** snooze.
+  - Added a clear **Notification Actions Off** banner in Auto Capture when Android `POST_NOTIFICATIONS` permission is not granted.
+- **Dedicated Monthly Expenses Page:**
+  - Tapping the red/coral **EXPENSES** (`This month ›`) card on Home now opens a dedicated Monthly Expenses screen with previous/next financial-month navigation, exact Home-reconciled total, split-aware category breakdown, labeled transfer fees, multi-currency isolation, daily spending bar chart, top merchants, search/category/account filters, and direct tap-to-edit transactions.
+
+### Changed
+- Removed the redundant `Balance Δ` line from the Home balance card while preserving internal sparkline and balance-change calculations.
+- Configured Robolectric unit tests to fetch Android runtime jars from Google's Maven Central mirror to prevent CI `HTTP 429` rate limits.
+
+---
+
 ## [3.0.1] — 2026-12-25
 ### Fixed
 - **Auto Capture for LHV, Estonian Banks & Google Wallet:**
