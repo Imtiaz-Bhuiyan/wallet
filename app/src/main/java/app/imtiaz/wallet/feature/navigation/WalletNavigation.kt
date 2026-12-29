@@ -39,6 +39,7 @@ object WalletRoutes {
     const val ANALYTICS = "analytics"
     const val MORE = "more"
     const val ACCOUNTS = "accounts"
+    const val EXPENSES = "expenses"
     const val BUDGETS = "budgets"
     const val GOALS = "goals"
     const val RECURRING = "recurring"

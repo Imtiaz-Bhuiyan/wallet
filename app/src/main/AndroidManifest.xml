@@ -130,6 +130,11 @@
             </intent-filter>
         </service>
 
+        <!-- Non-exported Auto Capture notification action receiver (removed in Standard edition) -->
+        <receiver
+            android:name=".service.CaptureNotificationActionReceiver"
+            android:exported="false" />
+
         <!-- WorkManager on-demand initialization via WalletApplication (Configuration.Provider) -->
         <provider
             android:name="androidx.startup.InitializationProvider"

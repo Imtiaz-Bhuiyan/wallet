@@ -10,10 +10,16 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.*
+import app.imtiaz.wallet.BuildConfig
 import app.imtiaz.wallet.MainActivity
 import app.imtiaz.wallet.WalletApplication
+import app.imtiaz.wallet.core.database.entity.CapturedNotificationEntity
 import app.imtiaz.wallet.core.model.BackupSchedule
+import app.imtiaz.wallet.core.model.CaptureStatus
 import app.imtiaz.wallet.core.model.CloudSyncMode
+import app.imtiaz.wallet.core.model.MoneyFormatConfig
+import app.imtiaz.wallet.core.model.MoneyMath
+import app.imtiaz.wallet.core.model.TransactionType
 import app.imtiaz.wallet.core.model.UpdateCheckInterval
 import app.imtiaz.wallet.data.repository.DriveAuthOutcome
 import app.imtiaz.wallet.domain.BalanceAndBudgetEngine
@@ -28,12 +34,37 @@ object WalletNotifications {
     const val CHANNEL_RECURRING = "wallet_recurring"
     const val CHANNEL_UPDATES = "wallet_updates"
 
+    const val CAPTURE_NOTIFICATION_ID_BASE = 20_000
+    private const val CAPTURE_NOTIFICATION_ID_SPAN = 500_000L
+
+    fun captureNotificationId(captureId: Long): Int {
+        val positive = kotlin.math.abs(captureId % CAPTURE_NOTIFICATION_ID_SPAN)
+        return CAPTURE_NOTIFICATION_ID_BASE + positive.toInt()
+    }
+
+    fun captureDeepLink(captureId: Long): String = "wallet://open/capture/$captureId"
+
+    fun hasPostNotificationsPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }
+        return androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    fun cancelCaptureNotification(context: Context, captureId: Long) {
+        if (captureId <= 0L) return
+        runCatching { NotificationManagerCompat.from(context).cancel(captureNotificationId(captureId)) }
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannels(
             listOf(
-                NotificationChannel(CHANNEL_CAPTURE, "Auto Capture", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(CHANNEL_CAPTURE, "Auto Capture", NotificationManager.IMPORTANCE_HIGH),
                 NotificationChannel(CHANNEL_BUDGETS, "Budget Alerts", NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CHANNEL_RECURRING, "Recurring Reminders", NotificationManager.IMPORTANCE_DEFAULT),
                 NotificationChannel(CHANNEL_UPDATES, "App Updates", NotificationManager.IMPORTANCE_LOW)
@@ -41,10 +72,181 @@ object WalletNotifications {
         )
     }
 
-    fun notifyAutoCaptured(context: Context, privateMode: Boolean, autoAdded: Boolean, detail: String) {
+    fun notifyAutoCaptured(
+        context: Context,
+        privateMode: Boolean,
+        autoAdded: Boolean,
+        detail: String,
+        captureId: Long? = null
+    ) {
+        val id = captureId?.let { captureNotificationId(it) } ?: 2001
         val title = if (autoAdded) "Transaction auto-captured" else "Transaction ready for review"
         val body = if (privateMode) "Open Wallet to view details" else detail
-        post(context, CHANNEL_CAPTURE, 2001, title, body, "wallet://open/autocapture")
+        val deepLink = if (!autoAdded && captureId != null) captureDeepLink(captureId) else "wallet://open/autocapture"
+        post(context, CHANNEL_CAPTURE, id, title, body, deepLink)
+    }
+
+    /**
+     * Builds an actionable per-capture review notification with Approve, Edit, and Reject actions.
+     *
+     * - Unsafe captures (missing account, duplicate, transfer, currency conflict, NEEDS_CLARIFICATION)
+     *   route Approve directly to the in-app Edit/review sheet so Wallet never guesses.
+     * - Respects privateMode so lock-screen and private notifications never expose merchant or amount.
+     */
+    fun buildCaptureReviewNotification(
+        context: Context,
+        capture: CapturedNotificationEntity,
+        canDirectApprove: Boolean,
+        suggestedAccountName: String?,
+        suggestedCategoryName: String?,
+        sourceAppName: String?,
+        reviewReason: String?,
+        privateMode: Boolean,
+        moneyConfig: MoneyFormatConfig
+    ): android.app.Notification {
+        ensureChannels(context)
+        val notifId = captureNotificationId(capture.id)
+        val amountText = MoneyMath.format(capture.amountMinor, capture.currencyCode, moneyConfig.copy(hideAmounts = false))
+        val merchantText = capture.merchant.ifBlank { sourceAppName ?: "payment" }
+
+        val fullTitle = when (capture.parsedType) {
+            TransactionType.INCOME -> "Approve $amountText from $merchantText?"
+            TransactionType.TRANSFER -> "Review $amountText transfer?"
+            else -> "Approve $amountText at $merchantText?"
+        }
+
+        val contextParts = buildList {
+            if (!suggestedAccountName.isNullOrBlank()) add(suggestedAccountName)
+            if (capture.parsedType != TransactionType.TRANSFER && !suggestedCategoryName.isNullOrBlank()) {
+                add(suggestedCategoryName)
+            }
+            if (!sourceAppName.isNullOrBlank()) add(sourceAppName)
+        }
+        val reasonLine = when {
+            capture.status == CaptureStatus.DUPLICATE ->
+                reviewReason?.takeIf { it.isNotBlank() } ?: "Possible duplicate — check before approving"
+            capture.status == CaptureStatus.NEEDS_CLARIFICATION ->
+                reviewReason?.takeIf { it.isNotBlank() } ?: "Needs review before posting"
+            !reviewReason.isNullOrBlank() && !canDirectApprove -> reviewReason
+            else -> null
+        }
+        val fullBody = buildList {
+            if (contextParts.isNotEmpty()) add(contextParts.joinToString(" • "))
+            if (!reasonLine.isNullOrBlank()) add(reasonLine)
+        }.joinToString("\n").ifBlank { "Tap to review captured transaction" }
+
+        val title = if (privateMode) "Captured transaction needs review" else fullTitle
+        val body = if (privateMode) "Open Wallet to review and confirm" else fullBody
+
+        val editIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse(captureDeepLink(capture.id)),
+            context,
+            MainActivity::class.java
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+
+        val bodyPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId * 4,
+            editIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val editPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId * 4 + 2,
+            editIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val approvePendingIntent = if (canDirectApprove && BuildConfig.AUTO_CAPTURE_ENABLED) {
+            val approveIntent = Intent(context, CaptureNotificationActionReceiver::class.java).apply {
+                action = CaptureNotificationActionReceiver.ACTION_APPROVE_CAPTURE
+                putExtra(CaptureNotificationActionReceiver.EXTRA_CAPTURE_ID, capture.id)
+            }
+            PendingIntent.getBroadcast(
+                context,
+                notifId * 4 + 1,
+                approveIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            // Unsafe capture: Approve opens the Edit/review sheet for this capture instead of guessing
+            PendingIntent.getActivity(
+                context,
+                notifId * 4 + 1,
+                editIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val rejectPendingIntent = if (BuildConfig.AUTO_CAPTURE_ENABLED) {
+            val rejectIntent = Intent(context, CaptureNotificationActionReceiver::class.java).apply {
+                action = CaptureNotificationActionReceiver.ACTION_REJECT_CAPTURE
+                putExtra(CaptureNotificationActionReceiver.EXTRA_CAPTURE_ID, capture.id)
+            }
+            PendingIntent.getBroadcast(
+                context,
+                notifId * 4 + 3,
+                rejectIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            editPendingIntent
+        }
+
+        val publicRedacted = NotificationCompat.Builder(context, CHANNEL_CAPTURE)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Captured transaction needs review")
+            .setContentText("Unlock to view details")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+        return NotificationCompat.Builder(context, CHANNEL_CAPTURE)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicRedacted)
+            .setContentIntent(bodyPendingIntent)
+            .addAction(0, "Approve", approvePendingIntent)
+            .addAction(0, "Edit", editPendingIntent)
+            .addAction(0, "Reject", rejectPendingIntent)
+            .build()
+    }
+
+    fun notifyCaptureNeedsReview(
+        context: Context,
+        capture: CapturedNotificationEntity,
+        canDirectApprove: Boolean,
+        suggestedAccountName: String?,
+        suggestedCategoryName: String?,
+        sourceAppName: String?,
+        reviewReason: String?,
+        privateMode: Boolean,
+        moneyConfig: MoneyFormatConfig
+    ): Boolean {
+        if (!hasPostNotificationsPermission(context)) return false
+        val notif = buildCaptureReviewNotification(
+            context = context,
+            capture = capture,
+            canDirectApprove = canDirectApprove,
+            suggestedAccountName = suggestedAccountName,
+            suggestedCategoryName = suggestedCategoryName,
+            sourceAppName = sourceAppName,
+            reviewReason = reviewReason,
+            privateMode = privateMode,
+            moneyConfig = moneyConfig
+        )
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(captureNotificationId(capture.id), notif)
+            true
+        }.getOrDefault(false)
     }
 
     fun notifyBudgetAlert(context: Context, privateMode: Boolean, budgetName: String, threshold: Int) {

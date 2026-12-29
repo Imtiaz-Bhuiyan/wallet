@@ -51,6 +51,7 @@ class CaptureRepository(private val db: WalletDatabase) {
     fun observeBankApps(): Flow<List<BankAppConfigEntity>> = captureDao.observeBankApps()
     fun observeCaptured(): Flow<List<CapturedNotificationEntity>> = captureDao.observeCaptured()
     fun observePendingCount(): Flow<Int> = captureDao.observePendingCount()
+    suspend fun getCapturedById(captureId: Long): CapturedNotificationEntity? = captureDao.getCapturedById(captureId)
 
     suspend fun resolveApprovedBankApp(packageName: String): BankAppConfigEntity? {
         captureDao.getBankApp(packageName)?.let { return it }

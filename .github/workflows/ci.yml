@@ -51,25 +51,37 @@ jobs:
           AUTO_MANIFEST="app/build/intermediates/merged_manifests/githubAutocaptureDebug/processGithubAutocaptureDebugManifest/AndroidManifest.xml"
           PLAY_MANIFEST="app/build/intermediates/merged_manifests/playStandardDebug/processPlayStandardDebugManifest/AndroidManifest.xml"
 
-          echo "Checking Standard manifest omits NotificationListenerService..."
+          echo "Checking Standard manifest omits NotificationListenerService and AutoCapture action receiver..."
           if grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" "$STD_MANIFEST"; then
             echo "ERROR: Standard manifest must NOT declare BIND_NOTIFICATION_LISTENER_SERVICE!"
             exit 1
           fi
+          if grep -q "CaptureNotificationActionReceiver" "$STD_MANIFEST"; then
+            echo "ERROR: Standard manifest must NOT declare CaptureNotificationActionReceiver!"
+            exit 1
+          fi
 
-          echo "Checking AutoCapture manifest includes NotificationListenerService..."
+          echo "Checking AutoCapture manifest includes NotificationListenerService and non-exported action receiver..."
           if ! grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" "$AUTO_MANIFEST"; then
             echo "ERROR: AutoCapture manifest MUST declare BIND_NOTIFICATION_LISTENER_SERVICE!"
             exit 1
           fi
+          if ! grep -q "CaptureNotificationActionReceiver" "$AUTO_MANIFEST"; then
+            echo "ERROR: AutoCapture manifest MUST declare CaptureNotificationActionReceiver!"
+            exit 1
+          fi
 
-          echo "Checking Play Standard manifest omits REQUEST_INSTALL_PACKAGES and BIND_NOTIFICATION_LISTENER_SERVICE..."
+          echo "Checking Play Standard manifest omits REQUEST_INSTALL_PACKAGES, BIND_NOTIFICATION_LISTENER_SERVICE, and AutoCapture receiver..."
           if grep -q "REQUEST_INSTALL_PACKAGES" "$PLAY_MANIFEST"; then
             echo "ERROR: Play manifest must NOT declare REQUEST_INSTALL_PACKAGES!"
             exit 1
           fi
           if grep -q "BIND_NOTIFICATION_LISTENER_SERVICE" "$PLAY_MANIFEST"; then
             echo "ERROR: Play Standard manifest must NOT declare BIND_NOTIFICATION_LISTENER_SERVICE!"
+            exit 1
+          fi
+          if grep -q "CaptureNotificationActionReceiver" "$PLAY_MANIFEST"; then
+            echo "ERROR: Play Standard manifest must NOT declare CaptureNotificationActionReceiver!"
             exit 1
           fi
           echo "All merged manifest assertions passed!"

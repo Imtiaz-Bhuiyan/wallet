@@ -26,20 +26,29 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.paging.compose.collectAsLazyPagingItems
+import app.imtiaz.wallet.core.database.entity.CapturedNotificationEntity
 import app.imtiaz.wallet.core.database.entity.TransactionEntity
 import app.imtiaz.wallet.core.database.entity.TransactionSplitEntity
 import app.imtiaz.wallet.core.designsystem.theme.WalletTheme
 import app.imtiaz.wallet.core.model.TransactionType
 import app.imtiaz.wallet.core.security.WalletCrypto
+import app.imtiaz.wallet.data.repository.CaptureRepository
+import app.imtiaz.wallet.domain.BankPackageRegistry
+import app.imtiaz.wallet.domain.PendingCaptureQueue
+import app.imtiaz.wallet.domain.WalletDeepLink
 import app.imtiaz.wallet.feature.WalletAppViewModel
 import app.imtiaz.wallet.feature.accounts.AccountsScreen
 import app.imtiaz.wallet.feature.activity.ActivityHistoryScreen
 import app.imtiaz.wallet.feature.analytics.AnalyticsScreen
 import app.imtiaz.wallet.feature.autocapture.AutoCaptureScreen
+import app.imtiaz.wallet.feature.autocapture.EditApproveCaptureSheet
+import app.imtiaz.wallet.feature.autocapture.LinkCaptureToExistingSheet
+import app.imtiaz.wallet.feature.autocapture.PendingCapturePromptSheet
 import app.imtiaz.wallet.feature.backup.BackupRestoreScreen
 import app.imtiaz.wallet.feature.budgets.BudgetsScreen
 import app.imtiaz.wallet.feature.calendar.FinancialCalendarScreen
 import app.imtiaz.wallet.feature.categories.CategoriesAndRulesScreen
+import app.imtiaz.wallet.feature.expenses.ExpensesScreen
 import app.imtiaz.wallet.feature.extras.PersonalisationExtrasScreen
 import app.imtiaz.wallet.feature.extras.ReceiptScannerScreen
 import app.imtiaz.wallet.feature.goals.SavingsGoalsScreen
@@ -143,6 +152,10 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.refreshCurrentDate()
+        if (lastBackgroundEpochMs > 0L) {
+            // Re-opening Wallet after leaving starts a fresh session for snoozed capture prompts
+            viewModel.resetSessionCaptureSnooze()
+        }
         lifecycleScope.launch {
             val p = viewModel.prefsRepo.current()
             if ((p.biometricLockEnabled || p.pinLockEnabled) && lastBackgroundEpochMs > 0L) {
@@ -197,9 +210,17 @@ private fun WalletRootApp(
     val activeAccounts by viewModel.activeAccounts.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val pendingCapturesCount by viewModel.pendingCapturesCount.collectAsStateWithLifecycle()
+    val capturedNotifications by viewModel.capturedNotifications.collectAsStateWithLifecycle()
+    val bankApps by viewModel.bankApps.collectAsStateWithLifecycle()
+    val recentTransactions by viewModel.recentTransactions.collectAsStateWithLifecycle()
+    val sessionSnoozedCaptureIds by viewModel.sessionSnoozedCaptureIds.collectAsStateWithLifecycle()
     val templates by viewModel.templates.collectAsStateWithLifecycle()
     val recentMerchants by viewModel.recentMerchants.collectAsStateWithLifecycle()
     val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
+
+    // Shared Capture Review / Edit sheet state (used by deep link & in-app confirmation pop-up)
+    var reviewingCapture by remember { mutableStateOf<CapturedNotificationEntity?>(null) }
+    var linkingCapture by remember { mutableStateOf<CapturedNotificationEntity?>(null) }
 
     // Transaction Editor Sheet state
     var showEditorSheet by remember { mutableStateOf(false) }
@@ -249,17 +270,31 @@ private fun WalletRootApp(
         }
     }
 
-    // Handle deep links from Glance Widgets & Notifications
+    // Handle deep links from Glance Widgets & Actionable Notifications (only runs when unlocked)
     LaunchedEffect(pendingDeepLink) {
-        when (pendingDeepLink) {
-            "add_expense" -> openNewTransaction(TransactionType.EXPENSE)
-            "add_income" -> openNewTransaction(TransactionType.INCOME)
-            "autocapture" -> navController.navigate(WalletRoutes.AUTO_CAPTURE)
-            "budgets" -> navController.navigate(WalletRoutes.BUDGETS)
-            "goals" -> navController.navigate(WalletRoutes.GOALS)
-            "recurring" -> navController.navigate(WalletRoutes.RECURRING)
-            "updates" -> navController.navigate(WalletRoutes.UPDATES)
-            "home" -> navigateTop(WalletRoutes.HOME)
+        when (val link = WalletDeepLink.parse(pendingDeepLink)) {
+            WalletDeepLink.AddExpense -> openNewTransaction(TransactionType.EXPENSE)
+            WalletDeepLink.AddIncome -> openNewTransaction(TransactionType.INCOME)
+            WalletDeepLink.AutoCaptureInbox -> navController.navigate(WalletRoutes.AUTO_CAPTURE)
+            is WalletDeepLink.ReviewCapture -> {
+                val target = viewModel.captureRepo.getCapturedById(link.captureId)
+                if (target != null && target.status in PendingCaptureQueue.REVIEWABLE_STATUSES) {
+                    reviewingCapture = target
+                } else {
+                    navController.navigate(WalletRoutes.AUTO_CAPTURE)
+                    snackbarHostState.showSnackbar("That captured transaction has already been reviewed.")
+                }
+            }
+            WalletDeepLink.Budgets -> navController.navigate(WalletRoutes.BUDGETS)
+            WalletDeepLink.Expenses -> {
+                viewModel.setExpensesMonthOffset(0)
+                navController.navigate(WalletRoutes.EXPENSES)
+            }
+            WalletDeepLink.Goals -> navController.navigate(WalletRoutes.GOALS)
+            WalletDeepLink.Recurring -> navController.navigate(WalletRoutes.RECURRING)
+            WalletDeepLink.Updates -> navController.navigate(WalletRoutes.UPDATES)
+            WalletDeepLink.Home -> navigateTop(WalletRoutes.HOME)
+            null -> Unit
         }
         if (pendingDeepLink != null) onConsumeDeepLink()
     }
@@ -322,6 +357,10 @@ private fun WalletRootApp(
                             onOpenInbox = { navController.navigate(WalletRoutes.AUTO_CAPTURE) },
                             onOpenSettings = { navController.navigate(WalletRoutes.SETTINGS) },
                             onQuickAction = { openNewTransaction(it) },
+                            onOpenExpenses = {
+                                viewModel.setExpensesMonthOffset(0)
+                                navController.navigate(WalletRoutes.EXPENSES)
+                            },
                             onOpenBudgets = { navController.navigate(WalletRoutes.BUDGETS) },
                             onOpenRecurring = { navController.navigate(WalletRoutes.RECURRING) },
                             onOpenActivity = { navigateTop(WalletRoutes.ACTIVITY) },
@@ -447,6 +486,30 @@ private fun WalletRootApp(
                             onCreateRuleFromCapture = viewModel::createRuleFromCapture,
                             onLinkToExisting = viewModel::linkCaptureToExisting,
                             onClearHistory = viewModel::clearCaptureHistory
+                        )
+                    }
+
+                    composable(WalletRoutes.EXPENSES) {
+                        val monthOffset by viewModel.expensesMonthOffset.collectAsStateWithLifecycle()
+                        val bounds by viewModel.expensesMonthBounds.collectAsStateWithLifecycle()
+                        val monthTxs by viewModel.expensesMonthTransactions.collectAsStateWithLifecycle()
+                        val splitsByTxId by viewModel.allSplitsByTxId.collectAsStateWithLifecycle()
+                        val allAccounts by viewModel.allAccounts.collectAsStateWithLifecycle()
+                        val today by viewModel.currentDate.collectAsStateWithLifecycle()
+                        ExpensesScreen(
+                            monthOffset = monthOffset,
+                            startDate = bounds.first,
+                            endDate = bounds.second,
+                            transactions = monthTxs,
+                            splitsByTxId = splitsByTxId,
+                            accounts = allAccounts.map { it.account },
+                            categories = categories,
+                            prefs = prefs,
+                            today = today,
+                            onMonthOffsetChange = viewModel::setExpensesMonthOffset,
+                            onBack = { navController.popBackStack() },
+                            onEditTransaction = { openEditTransaction(it) },
+                            onAddExpense = { openNewTransaction(TransactionType.EXPENSE) }
                         )
                     }
 
@@ -754,6 +817,102 @@ private fun WalletRootApp(
                     Text("Got it", color = WalletTheme.colors.accent)
                 }
             }
+        )
+    }
+
+    // In-app pending capture confirmation pop-up (only when unlocked & no modal/Auto Capture screen is active)
+    val promptState = remember(
+        capturedNotifications,
+        sessionSnoozedCaptureIds,
+        reviewingCapture,
+        linkingCapture,
+        showEditorSheet,
+        showWhatsNew,
+        currentRoute
+    ) {
+        if (reviewingCapture != null ||
+            linkingCapture != null ||
+            showEditorSheet ||
+            showWhatsNew ||
+            currentRoute == WalletRoutes.AUTO_CAPTURE
+        ) {
+            null
+        } else {
+            PendingCaptureQueue.nextPromptState(
+                captures = capturedNotifications,
+                snoozedIds = sessionSnoozedCaptureIds,
+                isAppLocked = false
+            )
+        }
+    }
+
+    promptState?.let { ps ->
+        val accountsById = remember(activeAccounts) { activeAccounts.associate { it.account.id to it.account } }
+        val categoriesById = remember(categories) { categories.associateBy { it.id } }
+        val bankAppsByPkg = remember(bankApps) { bankApps.associateBy { it.packageName } }
+        val item = ps.current
+        val eligibility = remember(item, accountsById) {
+            CaptureRepository.evaluateBulkApproveEligibility(item, accountsById)
+        }
+        val sourceAppName = bankAppsByPkg[item.packageName]?.displayName
+            ?: BankPackageRegistry.primaryLabel(item.packageName)
+            ?: item.packageName
+
+        PendingCapturePromptSheet(
+            promptState = ps,
+            canDirectApprove = eligibility.eligible,
+            blockedReason = eligibility.takeIf { !it.eligible }?.reason,
+            suggestedAccountName = item.targetAccountId?.let { accountsById[it]?.name },
+            suggestedCategoryName = item.suggestedCategoryId?.let { categoriesById[it]?.name },
+            sourceAppName = sourceAppName,
+            use24HourTime = prefs.use24HourTime,
+            moneyConfig = prefs.moneyFormatConfig(respectPrivacy = false),
+            onApprove = {
+                viewModel.approveCapture(
+                    id = item.id,
+                    accId = item.targetAccountId,
+                    catId = item.suggestedCategoryId,
+                    merchant = item.merchant,
+                    amountMinor = item.amountMinor,
+                    type = item.parsedType
+                )
+            },
+            onEdit = { reviewingCapture = item },
+            onReject = { viewModel.rejectCapture(item.id) },
+            onLater = { viewModel.snoozeCaptureForSession(item.id) }
+        )
+    }
+
+    reviewingCapture?.let { cap ->
+        EditApproveCaptureSheet(
+            item = cap,
+            accounts = activeAccounts.map { it.account },
+            categories = categories,
+            onConfirm = { accId, catId, merch, amt, type, targetAccId, targetAmt, feeMinor ->
+                viewModel.approveCapture(cap.id, accId, catId, merch, amt, type, targetAccId, targetAmt, feeMinor)
+                reviewingCapture = null
+            },
+            onReject = {
+                viewModel.rejectCapture(cap.id)
+                reviewingCapture = null
+            },
+            onLinkExisting = {
+                reviewingCapture = null
+                linkingCapture = cap
+            },
+            onDismiss = { reviewingCapture = null }
+        )
+    }
+
+    linkingCapture?.let { cap ->
+        LinkCaptureToExistingSheet(
+            recentTransactions = recentTransactions,
+            moneyConfig = prefs.moneyFormatConfig(respectPrivacy = false),
+            onSelectTransaction = { tx ->
+                viewModel.linkCaptureToExisting(cap.id, tx.id)
+                linkingCapture = null
+            },
+            onDismiss = { linkingCapture = null }
         )
     }
 }

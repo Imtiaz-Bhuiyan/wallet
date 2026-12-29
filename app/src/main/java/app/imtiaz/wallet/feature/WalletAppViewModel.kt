@@ -17,6 +17,7 @@ import app.imtiaz.wallet.data.repository.TransactionFilter
 import app.imtiaz.wallet.domain.*
 import app.imtiaz.wallet.feature.home.HomeDashboardUiState
 import app.imtiaz.wallet.feature.updates.AppUpdatesUiState
+import app.imtiaz.wallet.service.WalletNotifications
 import app.imtiaz.wallet.service.WalletWorkScheduler
 import app.imtiaz.wallet.widget.WalletWidgetRefresher
 import com.google.android.gms.auth.api.identity.Identity
@@ -141,6 +142,47 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     val pendingCapturesCount: StateFlow<Int> = captureRepo.observePendingCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    // Session-only snooze for in-app capture confirmation pop-up ("Later") — never persisted to DB
+    private val _sessionSnoozedCaptureIds = MutableStateFlow<Set<Long>>(emptySet())
+    val sessionSnoozedCaptureIds: StateFlow<Set<Long>> = _sessionSnoozedCaptureIds.asStateFlow()
+
+    fun snoozeCaptureForSession(captureId: Long) {
+        _sessionSnoozedCaptureIds.value = _sessionSnoozedCaptureIds.value + captureId
+    }
+
+    fun resetSessionCaptureSnooze() {
+        if (_sessionSnoozedCaptureIds.value.isNotEmpty()) {
+            _sessionSnoozedCaptureIds.value = emptySet()
+        }
+    }
+
+    // Dedicated Monthly Expenses screen state (indexed range query — supports navigating any historical month)
+    private val _expensesMonthOffset = MutableStateFlow(0)
+    val expensesMonthOffset: StateFlow<Int> = _expensesMonthOffset.asStateFlow()
+
+    fun setExpensesMonthOffset(offset: Int) {
+        _expensesMonthOffset.value = offset
+    }
+
+    val expensesMonthBounds: StateFlow<Pair<LocalDate, LocalDate>> = combine(
+        _currentDate,
+        prefs,
+        _expensesMonthOffset
+    ) { today, p, offset ->
+        ExpensesMonthEngine.financialMonthBounds(today, p.financialMonthStartDay, offset)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        ExpensesMonthEngine.financialMonthBounds(LocalDate.now(), 1, 0)
+    )
+
+    val expensesMonthTransactions: StateFlow<List<TransactionEntity>> = expensesMonthBounds
+        .flatMapLatest { (start, end) ->
+            val (startMs, endExclMs) = BalanceAndBudgetEngine.halfOpenRangeEpochMs(start, end, ZoneId.systemDefault())
+            walletRepo.observeTransactionsInRange(startMs, (endExclMs - 1L).coerceAtLeast(startMs))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val templates: StateFlow<List<TransactionTemplateEntity>> = walletRepo.observeTemplates()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -601,6 +643,7 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }.fold(
             onSuccess = {
+                WalletNotifications.cancelCaptureNotification(app, id)
                 notifyWidgets()
                 _snackbarEvents.emit(SnackbarUndoAction("Captured transaction approved"))
             },
@@ -612,6 +655,9 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun bulkApproveCaptures(ids: List<Long>) = viewModelScope.launch {
         val summary = captureRepo.bulkApproveWithSummary(ids)
+        ids.filter { it !in summary.skippedReasons }.forEach {
+            WalletNotifications.cancelCaptureNotification(app, it)
+        }
         notifyWidgets()
         val msg = when {
             summary.approvedCount == 0 && summary.skippedCount > 0 ->
@@ -623,9 +669,14 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
         }
         _snackbarEvents.emit(SnackbarUndoAction(msg))
     }
-    fun rejectCapture(id: Long) = viewModelScope.launch { captureRepo.rejectCapture(id) }
+    fun rejectCapture(id: Long) = viewModelScope.launch {
+        captureRepo.rejectCapture(id)
+        WalletNotifications.cancelCaptureNotification(app, id)
+        notifyWidgets()
+    }
     fun undoAutoCapture(id: Long) = viewModelScope.launch {
         captureRepo.undoAutoAddedCapture(id)
+        WalletNotifications.cancelCaptureNotification(app, id)
         notifyWidgets()
         _snackbarEvents.emit(SnackbarUndoAction("Auto-added transaction undone"))
     }
@@ -635,9 +686,13 @@ class WalletAppViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun linkCaptureToExisting(capId: Long, txId: Long) = viewModelScope.launch {
         captureRepo.linkCaptureToExistingTransaction(capId, txId)
+        WalletNotifications.cancelCaptureNotification(app, capId)
         _snackbarEvents.emit(SnackbarUndoAction("Linked capture to existing transaction"))
     }
     fun clearCaptureHistory() = viewModelScope.launch {
+        capturedNotifications.value.forEach {
+            WalletNotifications.cancelCaptureNotification(app, it.id)
+        }
         captureRepo.clearAllCaptureHistory()
         _snackbarEvents.emit(SnackbarUndoAction("Capture history cleared"))
     }

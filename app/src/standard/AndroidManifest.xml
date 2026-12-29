@@ -3,9 +3,12 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <application>
-        <!-- Standard edition omits NotificationListenerService so sideloaded installs never trigger Play Protect fraud blocks -->
+        <!-- Standard edition omits NotificationListenerService and Auto Capture-only receivers -->
         <service
             android:name=".service.WalletNotificationListenerService"
+            tools:node="remove" />
+        <receiver
+            android:name=".service.CaptureNotificationActionReceiver"
             tools:node="remove" />
     </application>
 </manifest>

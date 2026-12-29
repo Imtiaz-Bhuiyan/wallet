@@ -129,6 +129,7 @@ class WalletNotificationListenerService : NotificationListenerService() {
 
             if (outcome.storedCaptureId != null) {
                 val prefs = app.container.preferencesRepository.current()
+                val captureId = outcome.storedCaptureId
                 when (outcome.status) {
                     CaptureStatus.AUTO_ADDED -> {
                         WalletWidgetRefresher.refreshAll(applicationContext)
@@ -136,16 +137,33 @@ class WalletNotificationListenerService : NotificationListenerService() {
                             context = applicationContext,
                             privateMode = prefs.privateNotifications,
                             autoAdded = true,
-                            detail = outcome.summary
+                            detail = outcome.summary,
+                            captureId = captureId
                         )
                     }
                     CaptureStatus.PENDING, CaptureStatus.DUPLICATE, CaptureStatus.NEEDS_CLARIFICATION -> {
-                        WalletNotifications.notifyAutoCaptured(
-                            context = applicationContext,
-                            privateMode = prefs.privateNotifications,
-                            autoAdded = false,
-                            detail = outcome.summary
-                        )
+                        val db = app.container.database
+                        val stored = db.autoCaptureDao().getCapturedById(captureId)
+                        if (stored != null) {
+                            val accountsById = db.accountDao().getAllAccountsSync().associateBy { it.id }
+                            val eligibility = app.container.captureRepository.evaluateBulkApproveEligibility(stored, accountsById)
+                            val accountName = stored.targetAccountId?.let { accountsById[it]?.name }
+                            val categoryName = stored.suggestedCategoryId?.let { db.categoryDao().getById(it)?.name }
+                            val sourceName = app.container.captureRepository.resolveApprovedBankApp(stored.packageName)?.displayName
+                                ?: BankPackageRegistry.primaryLabel(stored.packageName)
+                            val reviewReason = if (!eligibility.eligible) eligibility.reason else stored.reason.takeIf { it.isNotBlank() }
+                            WalletNotifications.notifyCaptureNeedsReview(
+                                context = applicationContext,
+                                capture = stored,
+                                canDirectApprove = eligibility.eligible,
+                                suggestedAccountName = accountName,
+                                suggestedCategoryName = categoryName,
+                                sourceAppName = sourceName,
+                                reviewReason = reviewReason,
+                                privateMode = prefs.privateNotifications,
+                                moneyConfig = prefs.moneyFormatConfig(respectPrivacy = false)
+                            )
+                        }
                     }
                     else -> Unit
                 }

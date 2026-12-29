@@ -1,13 +1,18 @@
 package app.imtiaz.wallet.feature.autocapture
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.imtiaz.wallet.BuildConfig
 import app.imtiaz.wallet.domain.BankPackageRegistry
+import app.imtiaz.wallet.service.WalletNotifications
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -88,12 +93,19 @@ fun AutoCaptureScreen(
     val isListenerConnected by WalletNotificationListenerService.isConnected.collectAsState()
     val lastDiagnostic by WalletNotificationListenerService.lastDiagnostic.collectAsState()
     var permissionGranted by remember { mutableStateOf(WalletNotificationListenerService.isPermissionGranted(context)) }
+    var postNotificationsGranted by remember { mutableStateOf(WalletNotifications.hasPostNotificationsPermission(context)) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        postNotificationsGranted = granted || WalletNotifications.hasPostNotificationsPermission(context)
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val granted = WalletNotificationListenerService.isPermissionGranted(context)
                 permissionGranted = granted
+                postNotificationsGranted = WalletNotifications.hasPostNotificationsPermission(context)
                 if (granted && !WalletNotificationListenerService.isConnected.value) {
                     WalletNotificationListenerService.requestRebindSafe(context)
                 }
@@ -200,7 +212,10 @@ fun AutoCaptureScreen(
                         Text("Auto Capture", style = MaterialTheme.typography.headlineMedium, color = colors.textPrimary)
                     }
                 }
-                IconButton(onClick = { permissionGranted = WalletNotificationListenerService.isPermissionGranted(context) }) {
+                IconButton(onClick = {
+                    permissionGranted = WalletNotificationListenerService.isPermissionGranted(context)
+                    postNotificationsGranted = WalletNotifications.hasPostNotificationsPermission(context)
+                }) {
                     Icon(Icons.Outlined.Refresh, "Refresh status", tint = colors.textPrimary)
                 }
             }
@@ -295,6 +310,45 @@ fun AutoCaptureScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        if (BuildConfig.AUTO_CAPTURE_ENABLED && !postNotificationsGranted) {
+            item {
+                BentoCard(containerColor = colors.highlightSurface, borderColor = null) {
+                    DotMatrixBadge(
+                        text = "NOTIFICATION ACTIONS OFF",
+                        containerColor = colors.highlightText.copy(alpha = 0.16f),
+                        contentColor = colors.highlightText
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Wallet cannot post actionable Approve / Edit / Reject notifications until Android notification permission is granted. Pending captures will still prompt you inside Wallet when you open the app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.highlightText
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    WalletActionButton(
+                        text = "Allow Notifications",
+                        icon = Icons.Outlined.NotificationsActive,
+                        containerColor = colors.highlightText,
+                        contentColor = colors.highlightSurface,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -545,6 +599,10 @@ fun AutoCaptureScreen(
                 onApprove(cap.id, accId, catId, merch, amt, type, targetAccId, targetAmt, feeMinor)
                 editingCapture = null
             },
+            onReject = {
+                onReject(cap.id)
+                editingCapture = null
+            },
             onLinkExisting = {
                 editingCapture = null
                 linkingCapture = cap
@@ -554,16 +612,10 @@ fun AutoCaptureScreen(
     }
 
     linkingCapture?.let { cap ->
-        WalletOptionSheet(
-            title = "Link to Existing Transaction",
-            items = recentTransactions.take(25),
-            selected = null,
-            labelOf = { "${it.merchant.ifBlank { "Transaction" }} • ${MoneyMath.format(it.amountMinor, it.currencyCode, moneyConfig)}" },
-            subtitleOf = {
-                Instant.ofEpochMilli(it.timestampEpochMs).atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("d MMM yyyy HH:mm"))
-            },
-            onSelect = { tx ->
+        LinkCaptureToExistingSheet(
+            recentTransactions = recentTransactions,
+            moneyConfig = moneyConfig,
+            onSelectTransaction = { tx ->
                 onLinkToExisting(cap.id, tx.id)
                 linkingCapture = null
             },
@@ -862,183 +914,6 @@ private fun BankAppConfigSheet(
             searchable = false,
             onSelect = { incomeMode = it },
             onDismiss = { showIncSheet = false }
-        )
-    }
-}
-
-@Composable
-private fun EditApproveCaptureSheet(
-    item: CapturedNotificationEntity,
-    accounts: List<AccountEntity>,
-    categories: List<CategoryEntity>,
-    onConfirm: (
-        accountId: Long?,
-        categoryId: Long?,
-        merchant: String,
-        amountMinor: Long,
-        type: TransactionType,
-        targetAccountId: Long?,
-        targetAmountMinor: Long?,
-        transferFeeMinor: Long
-    ) -> Unit,
-    onLinkExisting: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colors = WalletTheme.colors
-    var merchant by remember { mutableStateOf(item.merchant) }
-    var amountInput by remember { mutableStateOf(MoneyMath.minorToBigDecimal(item.amountMinor, item.currencyCode).stripTrailingZeros().toPlainString()) }
-    var type by remember { mutableStateOf(item.parsedType.takeIf { it != TransactionType.ADJUSTMENT } ?: TransactionType.EXPENSE) }
-    var accountId by remember { mutableStateOf(item.targetAccountId ?: accounts.firstOrNull { it.currencyCode.equals(item.currencyCode, true) }?.id ?: accounts.firstOrNull()?.id) }
-    var targetAccountId by remember { mutableStateOf(accounts.firstOrNull { it.id != accountId }?.id) }
-    var targetAmountInput by remember { mutableStateOf("") }
-    var transferFeeInput by remember { mutableStateOf("") }
-    var categoryId by remember { mutableStateOf(item.suggestedCategoryId) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var showAccSheet by remember { mutableStateOf(false) }
-    var showTargetAccSheet by remember { mutableStateOf(false) }
-    var showCatSheet by remember { mutableStateOf(false) }
-
-    val sourceAcc = accounts.firstOrNull { it.id == accountId }
-    val targetAcc = accounts.firstOrNull { it.id == targetAccountId }
-    val isCrossCurrency = type == TransactionType.TRANSFER &&
-        sourceAcc != null && targetAcc != null &&
-        !sourceAcc.currencyCode.equals(targetAcc.currencyCode, ignoreCase = true)
-
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.card) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text("Resolve & Approve Capture", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-            WalletSegmentedControl(
-                options = listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.TRANSFER),
-                selected = type,
-                labelOf = {
-                    when (it) {
-                        TransactionType.EXPENSE -> "Expense"
-                        TransactionType.INCOME -> "Income"
-                        TransactionType.TRANSFER -> "Transfer"
-                        else -> "Other"
-                    }
-                },
-                onSelect = { type = it; errorMsg = null }
-            )
-            OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Merchant / Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = amountInput, onValueChange = { amountInput = it; errorMsg = null }, label = { Text("Amount (${item.currencyCode})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            WalletPickerField(
-                label = if (type == TransactionType.TRANSFER) "From Account" else "Account",
-                value = sourceAcc?.let { "${it.name} (${it.currencyCode})" } ?: "Select",
-                onClick = { showAccSheet = true }
-            )
-            if (type == TransactionType.TRANSFER) {
-                WalletPickerField(
-                    label = "To Account",
-                    value = targetAcc?.let { "${it.name} (${it.currencyCode})" } ?: "Select destination",
-                    onClick = { showTargetAccSheet = true }
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (isCrossCurrency) {
-                        OutlinedTextField(
-                            value = targetAmountInput,
-                            onValueChange = { targetAmountInput = it; errorMsg = null },
-                            label = { Text("Credited (${targetAcc?.currencyCode})") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    OutlinedTextField(
-                        value = transferFeeInput,
-                        onValueChange = { transferFeeInput = it; errorMsg = null },
-                        label = { Text("Fee (${item.currencyCode})") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            } else {
-                WalletPickerField(
-                    label = "Category",
-                    value = categories.firstOrNull { it.id == categoryId }?.name ?: "Uncategorised",
-                    onClick = { showCatSheet = true }
-                )
-            }
-            if (errorMsg != null) {
-                Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = colors.expenseText)
-            }
-            WalletActionButton(
-                text = if (type == TransactionType.TRANSFER) "Approve Transfer" else "Approve & Add Transaction",
-                onClick = {
-                    val amt = MoneyMath.parseToMinorUnits(amountInput, item.currencyCode)
-                    if (amt == null || amt <= 0L) {
-                        errorMsg = "Enter a valid positive amount."
-                        return@WalletActionButton
-                    }
-                    if (sourceAcc == null) {
-                        errorMsg = "Select a source account."
-                        return@WalletActionButton
-                    }
-                    if (!sourceAcc.currencyCode.equals(item.currencyCode, true)) {
-                        errorMsg = "Selected account (${sourceAcc.currencyCode}) does not match notification currency (${item.currencyCode})."
-                        return@WalletActionButton
-                    }
-                    if (type == TransactionType.TRANSFER) {
-                        if (targetAcc == null || targetAcc.id == sourceAcc.id) {
-                            errorMsg = "Choose a distinct destination account."
-                            return@WalletActionButton
-                        }
-                        val credited = if (isCrossCurrency) {
-                            MoneyMath.parseToMinorUnits(targetAmountInput, targetAcc.currencyCode)
-                                ?: run {
-                                    errorMsg = "Enter credited amount in ${targetAcc.currencyCode}."
-                                    return@WalletActionButton
-                                }
-                        } else amt
-                        val fee = transferFeeInput.takeIf { it.isNotBlank() }?.let {
-                            MoneyMath.parseToMinorUnits(it, item.currencyCode)
-                        } ?: 0L
-                        onConfirm(sourceAcc.id, null, merchant.trim(), amt, type, targetAcc.id, credited, fee)
-                    } else {
-                        onConfirm(sourceAcc.id, categoryId, merchant.trim(), amt, type, null, null, 0L)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-            TextButton(onClick = onLinkExisting, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text("Or link to an existing transaction / transfer", color = colors.infoText)
-            }
-        }
-    }
-
-    if (showAccSheet) {
-        WalletOptionSheet(
-            title = if (type == TransactionType.TRANSFER) "From Account" else "Account",
-            items = accounts,
-            selected = sourceAcc,
-            labelOf = { "${it.name} (${it.currencyCode})" },
-            onSelect = { accountId = it.id; errorMsg = null },
-            onDismiss = { showAccSheet = false }
-        )
-    }
-    if (showTargetAccSheet) {
-        WalletOptionSheet(
-            title = "Destination Account",
-            items = accounts.filter { it.id != accountId },
-            selected = targetAcc,
-            labelOf = { "${it.name} (${it.currencyCode})" },
-            onSelect = { targetAccountId = it.id; errorMsg = null },
-            onDismiss = { showTargetAccSheet = false }
-        )
-    }
-    if (showCatSheet) {
-        WalletOptionSheet(
-            title = "Category",
-            items = categories.filter { it.type == type },
-            selected = categories.firstOrNull { it.id == categoryId },
-            labelOf = { it.name },
-            onSelect = { categoryId = it.id },
-            onDismiss = { showCatSheet = false }
         )
     }
 }

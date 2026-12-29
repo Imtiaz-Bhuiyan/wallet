@@ -79,6 +79,7 @@ fun HomeDashboardScreen(
     onOpenInbox: () -> Unit,
     onOpenSettings: () -> Unit,
     onQuickAction: (TransactionType) -> Unit,
+    onOpenExpenses: () -> Unit = {},
     onOpenBudgets: () -> Unit,
     onOpenRecurring: () -> Unit = {},
     onOpenActivity: () -> Unit,
@@ -151,6 +152,7 @@ fun HomeDashboardScreen(
                         BentoFinancialSummary(
                             state = state,
                             moneyConfig = moneyConfig,
+                            onOpenExpenses = onOpenExpenses,
                             onOpenBudgets = onOpenBudgets
                         )
                     }
@@ -515,30 +517,20 @@ private fun BalanceCardCarousel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f, fill = false)) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(WalletPalette.DarkOnBright)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "${MoneyMath.format(slide.monthNetMinor, slide.currencyCode, moneyConfig, showPlusSign = true)} this month",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isAll) cardColor else WalletPalette.DarkTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (slide.monthBalanceChangeMinor != slide.monthNetMinor) {
-                                Text(
-                                    text = "Balance Δ ${MoneyMath.format(slide.monthBalanceChangeMinor, slide.currencyCode, moneyConfig, showPlusSign = true)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = mutedFg,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(CircleShape)
+                                .background(WalletPalette.DarkOnBright)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "${MoneyMath.format(slide.monthNetMinor, slide.currencyCode, moneyConfig, showPlusSign = true)} this month",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isAll) cardColor else WalletPalette.DarkTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Spacer(Modifier.width(10.dp))
                         SparklineCanvas(
@@ -747,6 +739,7 @@ private fun QuickActionCircle(
 private fun BentoFinancialSummary(
     state: HomeDashboardUiState,
     moneyConfig: MoneyFormatConfig,
+    onOpenExpenses: () -> Unit,
     onOpenBudgets: () -> Unit
 ) {
     val colors = WalletTheme.colors
@@ -796,8 +789,10 @@ private fun BentoFinancialSummary(
             BentoMetricTile(
                 tag = "EXPENSES",
                 value = "-${MoneyMath.format(state.monthExpenseMinor, cur, moneyConfig)}",
+                subtitle = "This month ›",
                 bg = colors.bentoCoral,
                 valueColor = colors.bentoInk,
+                onClick = onOpenExpenses,
                 modifier = Modifier.weight(1f)
             )
         }
